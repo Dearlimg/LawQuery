@@ -9,6 +9,7 @@ Thumbs.db
 .env
 .env.*
 !.env.example
+.envrc
 *.local.yaml
 *.local.yml
 *.local.json
@@ -22,6 +23,8 @@ credentials.json
 secrets/
 secret.yaml
 secret.yml
+/deploy/k8s/*-secret.yaml
+/deploy/k8s/*-secret.yml
 
 # Local build output and temporary artifacts
 /bin/

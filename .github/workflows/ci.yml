@@ -1,0 +1,60 @@
+name: CI
+
+on:
+  push:
+    branches: [master, develop, 'feature/**', 'release/**', 'hotfix/**']
+  pull_request:
+    branches: [master, develop]
+  workflow_call:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: Test, vet and build
+        run: |
+          unformatted="$(gofmt -l cmd internal migrations pkg)"
+          test -z "$unformatted" || { printf '%s\n' "$unformatted"; exit 1; }
+          go test -race ./...
+          go vet ./...
+          go build ./cmd/...
+      - name: Render k3s manifests
+        run: |
+          bash -n deploy/deploy.sh
+          printf -v digest '%064d' 0
+          image="registry.local:30500/lawquery@sha256:$digest"
+          bash deploy/deploy.sh "$image" --render > "$RUNNER_TEMP/lawquery.yaml"
+          test "$(grep -Fc "image: $image" "$RUNNER_TEMP/lawquery.yaml")" = 2
+      - name: Start Compose and verify migrations and readiness
+        run: |
+          docker compose config --quiet
+          docker compose up --detach --build
+          docker compose run --rm --no-deps migrate
+          curl -fsS --retry 15 --retry-all-errors --retry-delay 2 http://127.0.0.1:8080/health/live
+          for attempt in {1..20}; do
+            if curl -fsS http://127.0.0.1:8080/health/ready | jq -e '.status == "ok"' >/dev/null; then
+              exit 0
+            fi
+            sleep 2
+          done
+          exit 1
+      - name: List services on failure
+        if: failure()
+        run: docker compose ps --all
+      - name: Remove CI stack
+        if: always()
+        run: docker compose down --volumes

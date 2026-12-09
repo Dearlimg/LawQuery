@@ -1,0 +1,95 @@
+name: lawquery
+
+x-database-environment: &database-environment
+  MYSQL_HOST: mysql
+  MYSQL_PASSWORD: "${MYSQL_PASSWORD:-local-mysql}"
+  POSTGRES_HOST: postgres
+  POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-local-postgres}"
+
+services:
+  mysql:
+    image: mysql:8.4
+    environment:
+      MYSQL_ROOT_PASSWORD: "${MYSQL_ROOT_PASSWORD:-local-mysql-root}"
+      MYSQL_DATABASE: lawquery
+      MYSQL_USER: lawquery
+      MYSQL_PASSWORD: "${MYSQL_PASSWORD:-local-mysql}"
+    volumes:
+      - mysql-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "MYSQL_PWD=\"$${MYSQL_PASSWORD}\" mysql -h 127.0.0.1 -u lawquery lawquery -e 'SELECT 1' >/dev/null"]
+      interval: 3s
+      timeout: 5s
+      retries: 30
+
+  postgres:
+    image: pgvector/pgvector:0.8.2-pg17
+    environment:
+      POSTGRES_DB: lawquery
+      POSTGRES_USER: lawquery
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-local-postgres}"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U lawquery -d lawquery"]
+      interval: 3s
+      timeout: 5s
+      retries: 30
+
+  redis:
+    image: redis:7.4-alpine
+    environment:
+      REDIS_PASSWORD: "${REDIS_PASSWORD:-local-redis}"
+    command: ["/bin/sh", "-ec", 'exec redis-server --appendonly yes --requirepass "$$REDIS_PASSWORD"']
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", 'REDISCLI_AUTH="$$REDIS_PASSWORD" redis-cli ping | grep -qx PONG']
+      interval: 3s
+      timeout: 5s
+      retries: 30
+
+  migrate:
+    image: lawquery:local
+    build:
+      context: .
+      args:
+        GOPROXY: "${GOPROXY:-https://proxy.golang.org,direct}"
+    entrypoint: ["/usr/local/bin/lawqueryctl"]
+    command: ["migrate", "up"]
+    environment: *database-environment
+    depends_on:
+      mysql:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+
+  app:
+    image: lawquery:local
+    pull_policy: never
+    environment:
+      <<: *database-environment
+      REDIS_ADDR: redis:6379
+      REDIS_PASSWORD: "${REDIS_PASSWORD:-local-redis}"
+      DEEPSEEK_API_KEY: "${DEEPSEEK_API_KEY:-}"
+      DEEPSEEK_MODEL: "${DEEPSEEK_MODEL:-deepseek-flash}"
+      DEEPSEEK_URL: "${DEEPSEEK_URL:-https://api.deepseek.com/chat/completions}"
+      DEEPSEEK_TIMEOUT: "${DEEPSEEK_TIMEOUT:-18s}"
+      EMBEDDING_API_KEY: "${EMBEDDING_API_KEY:-}"
+    ports:
+      - "127.0.0.1:${SERVER_PORT:-8080}:8080"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/health/ready"]
+      interval: 3s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  mysql-data:
+  postgres-data:
+  redis-data:

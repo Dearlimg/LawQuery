@@ -1,6 +1,6 @@
 # LawQuery 首版开发排期与验收标准
 
-**排期基线**　[技术设计 v0.4](../specs/2026-12-09-lawquery-technical-design.md) · [毕业设计 PRD](../../../../LawQuery-PRD.md)
+**排期基线**　[技术设计 v0.4](../specs/2026-12-09-lawquery-technical-design.md) · [毕业设计 PRD](../../PRD/LawQuery-PRD.md)
 
 **交付目标**　完成面向中国大陆劳动争议和民事合同纠纷的中文咨询系统，交付可部署的应用、经审核的三类语料、可复跑的评测结果和答辩材料。
 
