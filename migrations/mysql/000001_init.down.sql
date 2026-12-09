@@ -1,0 +1,16 @@
+DROP TABLE quota_control;
+DROP TABLE model_usage;
+DROP TABLE memory_items;
+DROP TABLE messages;
+DROP TABLE consultation_request_tombstones;
+DROP TABLE consultation_runs;
+DROP TABLE conversations;
+DROP TABLE active_corpus_release;
+DROP TABLE release_passages;
+DROP TABLE statute_aliases;
+DROP TABLE release_documents;
+DROP TABLE corpus_releases;
+DROP TABLE document_versions;
+DROP TABLE source_documents;
+DROP TABLE ingest_batches;
+DROP TABLE users;
