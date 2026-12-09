@@ -24,8 +24,8 @@ go run ./cmd/lawqueryctl model smoke
 
 该命令使用合成输入，检查 DeepSeek 工具调用、结果回填和终止工具，产生少量模型调用。若凭证通过 Compose 的 `.env` 注入，也可用 `docker compose run --rm --no-deps --entrypoint /usr/local/bin/lawqueryctl app model smoke`。嵌入密钥为后续向量工作预留。
 
-## 分支与发布
+## 开发与发布
 
-`master` 保存发布线，`develop` 汇总开发，功能从 `develop` 创建 `feature/*`。集成后从 `develop` 建立 `release/*`，验收后合入 `master` 并回合 `develop`。提交使用 `feat:`、`fix:`、`chore:` 等前缀。
+日常开发直接提交到 `master`。提交标题继续使用 `feat:`、`fix:`、`chore:` 等前缀。项目上下文和已复现的 bad case 见 [AGENTS.md](AGENTS.md)。
 
-GitHub Actions 在推送及 PR 执行 Go 测试、静态检查和 Compose 冒烟。正式发布从 `master` 手动启动，经 SSH 隧道推送镜像到集群现有仓库，随后按镜像摘要执行 k3s 迁移与滚动更新。首次配置及回滚见 [k3s 部署说明](deploy/README.md)。
+推送 `master` 会触发 Go 测试、静态检查和 Compose 冒烟。正式发布在 `master` 手动启动，经 SSH 隧道推送镜像到集群现有仓库，随后按镜像摘要执行 k3s 迁移与滚动更新。首次配置及回滚见 [k3s 部署说明](deploy/README.md)。
