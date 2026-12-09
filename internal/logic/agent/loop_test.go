@@ -1,0 +1,149 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"reflect"
+	"testing"
+	"time"
+)
+
+type modelFunc func(context.Context, Request) (Response, error)
+
+func (f modelFunc) Complete(ctx context.Context, req Request) (Response, error) {
+	return f(ctx, req)
+}
+
+func TestPairsToolResultsAndAcceptsFinalCall(t *testing.T) {
+	var requests []Request
+	model := modelFunc(func(_ context.Context, request Request) (Response, error) {
+		requests = append(requests, request)
+		switch len(requests) {
+		case 1:
+			return toolResponse(
+				call("one", "fixture", "{}"),
+				call("two", "fixture", "[]"),
+			), nil
+		case 2:
+			return toolResponse(call("three", "fixture", "{}"), call("four", "submit_answer", "{}")), nil
+		default:
+			return toolResponse(call("five", "submit_answer", "{}")), nil
+		}
+	})
+	toolRuns := 0
+	handler := func(context.Context, json.RawMessage) (json.RawMessage, error) {
+		toolRuns++
+		return json.RawMessage(`{"status":"ok"}`), nil
+	}
+	schema := json.RawMessage(`{"type":"object","additionalProperties":false}`)
+	runner, err := New(model, []Tool{
+		{Definition: Definition{Name: "fixture", Parameters: schema}, Run: handler},
+		{Definition: Definition{Name: "submit_answer", Parameters: schema}, Run: handler, Terminal: true},
+	}, Limits{Timeout: time.Second, ModelCalls: 3, ToolCalls: 5, Tokens: 4000, MaxOutput: 32})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kinds []string
+	result := runner.Run(t.Context(), Message{Role: "user", Content: "fixture"}, nil, func(event Event) {
+		kinds = append(kinds, event.Kind)
+	})
+	if result.StopReason != "completed" || result.ToolCalls != 5 || result.ModelCalls != 3 || toolRuns != 2 {
+		t.Fatalf("unexpected result: %+v / %d handler calls", result, toolRuns)
+	}
+	if kinds[0] != "start" || kinds[len(kinds)-1] != "finish" {
+		t.Fatalf("missing run boundary events: %v", kinds)
+	}
+	messages := requests[2].Messages
+	got := []string{messages[2].ToolCallID, messages[3].ToolCallID, messages[5].ToolCallID, messages[6].ToolCallID}
+	if !reflect.DeepEqual(got, []string{"one", "two", "three", "four"}) {
+		t.Fatalf("mismatched tool IDs: %v", got)
+	}
+	if messages[2].Content != `{"status":"ok"}` ||
+		messages[3].Content != `{"error":"invalid_arguments"}` ||
+		messages[5].Content != `{"error":"terminal_must_be_alone"}` ||
+		messages[6].Content != `{"error":"terminal_must_be_alone"}` {
+		t.Fatalf("incorrect error results: %v", messages)
+	}
+}
+
+func TestActualUsageBeyondBudgetStopsBeforeTool(t *testing.T) {
+	model := modelFunc(func(context.Context, Request) (Response, error) {
+		response := toolResponse(call("one", "submit_answer", "{}"))
+		response.TotalTokens = 1025
+		return response, nil
+	})
+	runner, err := New(model, []Tool{{
+		Definition: Definition{Name: "submit_answer", Parameters: json.RawMessage(`{"type":"object"}`)},
+		Terminal:   true,
+		Run: func(context.Context, json.RawMessage) (json.RawMessage, error) {
+			t.Fatal("ran a tool after budget was exceeded")
+			return nil, nil
+		},
+	}}, Limits{Timeout: time.Second, ModelCalls: 1, ToolCalls: 1, Tokens: 1024, MaxOutput: 32})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := runner.Run(t.Context(), Message{Role: "user", Content: "fixture"}, nil, nil)
+	if result.StopReason != "token_budget" || result.Tokens != 1025 {
+		t.Fatalf("unexpected actual usage and stop reason: %+v", result)
+	}
+}
+
+func TestRunStopsOnDeadlineOrBudget(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		tokens int
+		stop   string
+	}{
+		{"budget", 1, "token_budget"},
+		{"timeout", 512, "timeout"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			modelCalls := 0
+			model := modelFunc(func(ctx context.Context, _ Request) (Response, error) {
+				modelCalls++
+				<-ctx.Done()
+				return Response{}, ctx.Err()
+			})
+			runner, err := New(model, nil, Limits{
+				Timeout: 25 * time.Millisecond, ModelCalls: 1, ToolCalls: 1, Tokens: test.tokens, MaxOutput: 1,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			result := runner.Run(t.Context(), Message{Role: "user", Content: "fixture"}, nil, nil)
+			if result.StopReason != test.stop || (test.name == "budget" && modelCalls != 0) {
+				t.Fatalf("unexpected result: %+v", result)
+			}
+		})
+	}
+}
+
+func TestTrimsWholeHistoryTurns(t *testing.T) {
+	model := modelFunc(func(_ context.Context, request Request) (Response, error) {
+		if len(request.Messages) != 2 || request.Messages[0].Role != "system" || request.Messages[1].Content != "current" {
+			t.Fatalf("unexpected trimmed history: %+v", request.Messages)
+		}
+		return Response{}, nil
+	})
+	runner, err := New(model, nil, Limits{
+		Timeout: time.Second, ModelCalls: 1, ToolCalls: 1, Tokens: 400, MaxOutput: 8,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner.Run(t.Context(), Message{Role: "user", Content: "current"}, [][]Message{{
+		{Role: "system", Content: "system"},
+	}, {
+		{Role: "user", Content: string(make([]byte, 1000))},
+		{Role: "assistant", Content: "answer"},
+	}}, nil)
+}
+
+func call(id, name, args string) Call {
+	return Call{ID: id, Type: "function", Function: Function{Name: name, Arguments: args}}
+}
+
+func toolResponse(calls ...Call) Response {
+	return Response{Message: Message{Role: "assistant", ToolCalls: calls}}
+}

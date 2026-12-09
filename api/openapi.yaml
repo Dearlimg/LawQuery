@@ -1,0 +1,245 @@
+openapi: 3.1.0
+info:
+  title: LawQuery API
+  version: 0.1.0
+  description: M1 defines the consultation API contract. The M1 server serves the health endpoints.
+paths:
+  /health/live:
+    get:
+      operationId: liveness
+      responses:
+        '200':
+          description: Process is live.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status: {const: ok}
+  /health/ready:
+    get:
+      operationId: readiness
+      responses:
+        '200':
+          description: Ready or degraded when only PostgreSQL is unavailable.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Readiness'}
+        '503':
+          description: MySQL or Redis is unavailable.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Readiness'}
+  /api/v1/consultations:
+    post:
+      operationId: createConsultation
+      security:
+        - visitorSession: []
+        - accountSession: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/CSRFToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - $ref: '#/components/schemas/AgentInput'
+                - $ref: '#/components/schemas/SourceLookupInput'
+      responses:
+        '200':
+          description: Completed or recoverable consultation outcome. Matching replays return the stored outcome.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Consultation'}
+        '409':
+          description: Input differs for the same key, or a different run is active in the conversation.
+        '429':
+          description: Request quota exhausted before starting the run.
+          headers:
+            Retry-After:
+              schema: {type: integer, minimum: 0}
+        '503':
+          description: Dependency failure prevented a usable outcome.
+        '504':
+          description: The deadline expired before a usable outcome was available.
+  /api/v1/consultations/cancel:
+    post:
+      operationId: cancelConsultation
+      security:
+        - visitorSession: []
+        - accountSession: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/CSRFToken'
+      responses:
+        '200':
+          description: Run was already terminal.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Consultation'}
+        '202':
+          description: Cancellation requested for the current owner's run.
+        '404':
+          description: No owned run exists with this key.
+  /api/v1/conversations:
+    get:
+      operationId: listConversations
+      security:
+        - accountSession: []
+      responses:
+        '200':
+          description: Conversations accessible to the signed-in owner.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: {$ref: '#/components/schemas/ConversationSummary'}
+  /api/v1/conversations/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: string}
+    get:
+      operationId: getConversation
+      security:
+        - visitorSession: []
+        - accountSession: []
+      responses:
+        '200':
+          description: Owned conversation and its visible history.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ConversationSummary'
+                  - type: object
+                    required: [turns]
+                    properties:
+                      turns:
+                        type: array
+                        items: {$ref: '#/components/schemas/Consultation'}
+        '404':
+          description: No owned conversation with this identifier.
+    delete:
+      operationId: deleteConversation
+      parameters:
+        - $ref: '#/components/parameters/CSRFToken'
+      security:
+        - visitorSession: []
+        - accountSession: []
+      responses:
+        '204':
+          description: Conversation cleared.
+        '404':
+          description: No owned conversation with this identifier.
+components:
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      schema: {type: string, minLength: 1, maxLength: 128}
+    CSRFToken:
+      name: X-CSRF-Token
+      in: header
+      required: true
+      schema: {type: string, minLength: 1}
+  securitySchemes:
+    visitorSession:
+      type: apiKey
+      in: cookie
+      name: lawquery_visitor
+    accountSession:
+      type: apiKey
+      in: cookie
+      name: lawquery_session
+  schemas:
+    Readiness:
+      type: object
+      required: [status, dependencies]
+      properties:
+        status: {enum: [ok, degraded, unavailable]}
+        dependencies:
+          type: object
+          required: [mysql, redis, postgres]
+          properties:
+            mysql: {type: boolean}
+            redis: {type: boolean}
+            postgres: {type: boolean}
+    AgentInput:
+      type: object
+      additionalProperties: false
+      required: [message]
+      properties:
+        mode: {const: agent, default: agent}
+        message: {type: string, minLength: 1}
+        conversation_id: {type: string}
+    SourceLookupInput:
+      type: object
+      additionalProperties: false
+      required: [mode, statute_name, article]
+      properties:
+        mode: {const: source_lookup}
+        statute_name: {type: string, minLength: 1}
+        article: {type: string, minLength: 1}
+        applicable_date: {type: string, format: date}
+        conversation_id: {type: string}
+    ConversationSummary:
+      type: object
+      required: [id, updated_at]
+      properties:
+        id: {type: string}
+        updated_at: {type: string, format: date-time}
+    Consultation:
+      type: object
+      required: [conversation_id, run_id, corpus_release_id, verified_on, route, issues, citations]
+      properties:
+        conversation_id: {type: string}
+        run_id: {type: string}
+        corpus_release_id: {type: [string, 'null']}
+        verified_on: {type: [string, 'null'], format: date}
+        route: {enum: [agent, source_lookup]}
+        stop_reason: {type: string}
+        issues:
+          type: array
+          items:
+            type: object
+            required: [id, status, citation_ids]
+            properties:
+              id: {type: string}
+              status:
+                enum: [source_lookup, answered, needs_clarification, out_of_scope, insufficient_evidence, needs_review, retrieval_only, service_unavailable]
+              text: {type: string}
+              citation_ids:
+                type: array
+                items: {type: string}
+        citations:
+          type: array
+          items: {$ref: '#/components/schemas/Citation'}
+        memory_proposals:
+          type: array
+          items:
+            type: object
+            required: [id, content]
+            properties:
+              id: {type: string}
+              content: {type: string}
+    Citation:
+      type: object
+      required: [id, title, version_id, source_url, excerpt, start_byte, end_byte]
+      properties:
+        id: {type: string}
+        title: {type: string}
+        version_id: {type: string}
+        source_url: {type: string, format: uri}
+        excerpt: {type: string}
+        start_byte: {type: integer, minimum: 0, description: Inclusive offset in UTF-8 source.}
+        end_byte: {type: integer, minimum: 1, description: Exclusive offset in UTF-8 source.}

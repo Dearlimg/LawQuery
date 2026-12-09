@@ -1,0 +1,64 @@
+package deepseek
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"LawQuery/internal/logic/agent"
+)
+
+func TestChatCompletionToolProtocol(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer fixture-key" || r.Method != http.MethodPost {
+			t.Error("unexpected request method or authorization")
+		}
+		var request struct {
+			Thinking struct{ Type string }
+			Messages []agent.Message
+			Tools    []struct{ Type string }
+		}
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Error(err)
+		}
+		if request.Thinking.Type != "disabled" || len(request.Tools) != 1 || len(request.Messages) != 3 ||
+			request.Messages[2].ToolCallID != "call-1" {
+			t.Errorf("unexpected request: %+v", request)
+		}
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[{"id":"call-2","type":"function","function":{"name":"finish","arguments":"{}"}}]},"finish_reason":"tool_calls"}],"usage":{"total_tokens":27}}`)
+	}))
+	defer server.Close()
+	client := New(server.URL, "fixture-key", "fixture-model", time.Second)
+	result, err := client.Complete(t.Context(), agent.Request{
+		Messages: []agent.Message{
+			{Role: "user", Content: "fixture"},
+			{Role: "assistant", ToolCalls: []agent.Call{{ID: "call-1"}}},
+			{Role: "tool", ToolCallID: "call-1", Content: "{}"},
+		},
+		Tools:     []agent.Definition{{Name: "finish", Parameters: json.RawMessage(`{"type":"object"}`)}},
+		MaxOutput: 100,
+	})
+	if err != nil || len(result.Message.ToolCalls) != 1 || result.Message.ToolCalls[0].ID != "call-2" ||
+		result.TotalTokens != 27 {
+		t.Fatalf("unexpected result: %+v, error %v", result, err)
+	}
+}
+
+func TestDoesNotFollowRedirect(t *testing.T) {
+	target := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("redirect was followed")
+	}))
+	defer target.Close()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL, http.StatusTemporaryRedirect)
+	}))
+	defer server.Close()
+	client := New(server.URL, "fixture-key", "fixture-model", time.Second)
+	if _, err := client.Complete(context.Background(), agent.Request{}); err == nil {
+		t.Fatal("accepted redirect")
+	}
+}
