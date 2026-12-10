@@ -81,7 +81,26 @@
 
     <section id="stage" class="stage" aria-label="咨询工作区">
       <div id="welcome" class="welcome measure">
-        <div class="welcome-mark"><svg class="icon" aria-hidden="true"><use id="welcome-icon" href="#icon-mark"/></svg></div>
+        <svg class="welcome-mark" viewBox="0 0 216 126" fill="none" aria-hidden="true">
+          <defs>
+            <pattern id="welcome-grid" width="14" height="14" patternUnits="userSpaceOnUse">
+              <path d="M14 0H0V14" stroke="#d6e1d9" stroke-width="1"/>
+            </pattern>
+            <linearGradient id="welcome-surface" x1="73" y1="26" x2="146" y2="102" gradientUnits="userSpaceOnUse">
+              <stop stop-color="#fcfffa"/><stop offset="1" stop-color="#e4eee2"/>
+            </linearGradient>
+          </defs>
+          <rect x="16" y="10" width="184" height="106" rx="15" fill="url(#welcome-grid)" opacity=".72"/>
+          <path class="welcome-trace" pathLength="100" d="M16 83h26l14-15h16m72-10h16l14-15h26M42 36h16l14 14m72 36 14 14h16"/>
+          <circle class="welcome-node" cx="16" cy="83" r="3"/>
+          <circle class="welcome-node" cx="200" cy="43" r="3"/>
+          <circle class="welcome-node" cx="42" cy="36" r="3"/>
+          <circle class="welcome-node" cx="174" cy="100" r="3"/>
+          <g class="welcome-emblem">
+            <rect x="72" y="27" width="72" height="72" rx="18" fill="url(#welcome-surface)" stroke="#a9c2ae"/>
+            <use id="welcome-icon" href="#icon-mark" x="91" y="46" width="34" height="34"/>
+          </g>
+        </svg>
         <h1 id="welcome-title">你想咨询什么？</h1>
         <p id="welcome-description">咨询中国大陆的劳动争议或民事合同问题，逐条核对法律依据。</p>
         <div id="examples" class="examples" aria-label="示例问题">

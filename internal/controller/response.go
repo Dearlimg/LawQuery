@@ -43,14 +43,19 @@ type envelope struct {
 }
 
 func respond(c *gin.Context, code status.Code, data any) {
+	httpCode, body := responseEnvelope(c, code, data)
+	c.Header("Cache-Control", "no-store")
+	c.JSON(httpCode, body)
+}
+
+func responseEnvelope(c *gin.Context, code status.Code, data any) (int, envelope) {
 	details, ok := responses[code]
 	if !ok {
 		code, details = status.InternalError, responses[status.InternalError]
 	}
-	c.Header("Cache-Control", "no-store")
-	c.JSON(details.HTTP, envelope{
+	return details.HTTP, envelope{
 		Code: code, Message: details.Message, Data: data, RequestID: c.Writer.Header().Get(requestIDHeader),
-	})
+	}
 }
 
 func requestMetadata(c *gin.Context) {

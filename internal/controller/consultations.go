@@ -45,6 +45,10 @@ type Consultant interface {
 	Run(context.Context, consultation.Input, []consultation.Turn) (consultation.Result, status.Code)
 }
 
+type progressConsultant interface {
+	RunWithProgress(context.Context, consultation.Input, []consultation.Turn, func(consultation.Progress)) (consultation.Result, status.Code)
+}
+
 type Options struct {
 	Consultant   Consultant
 	SecureCookie bool
@@ -212,6 +216,7 @@ func (h *conversations) submit(c *gin.Context) {
 	}
 	digestInput, _ := json.Marshal(input)
 	digest := sha256.Sum256(digestInput)
+	stream := wantsConsultationStream(c.Request)
 
 	now := time.Now()
 	id := visitorID(c)
@@ -227,6 +232,11 @@ func (h *conversations) submit(c *gin.Context) {
 	if existing := value.ByKey[key]; existing != nil {
 		code, result := replay(existing, digest)
 		h.Unlock()
+		if stream && result != nil {
+			startConsultationStream(c)
+			writeConsultationResult(c, code, *result)
+			return
+		}
 		respond(c, code, result)
 		return
 	}
@@ -261,7 +271,19 @@ func (h *conversations) submit(c *gin.Context) {
 	}()
 
 	input = input.Redacted()
-	result, code := h.service.Run(ctx, input, history)
+	var result consultation.Result
+	if stream {
+		startConsultationStream(c)
+		writeConsultationProgress(c, consultation.ProgressAccepted)
+	}
+	progressive, supportsProgress := h.service.(progressConsultant)
+	if stream && supportsProgress {
+		result, code = progressive.RunWithProgress(ctx, input, history, func(stage consultation.Progress) {
+			writeConsultationProgress(c, stage)
+		})
+	} else {
+		result, code = h.service.Run(ctx, input, history)
+	}
 	result.ConversationID = id
 
 	h.Lock()
@@ -279,6 +301,10 @@ func (h *conversations) submit(c *gin.Context) {
 		}
 	}
 	h.Unlock()
+	if stream {
+		writeConsultationResult(c, code, result)
+		return
+	}
 	respond(c, code, result)
 }
 
@@ -336,14 +362,14 @@ func validKey(key string) bool {
 	return len(key) <= requestKeyLength && requestKeyPattern.MatchString(key)
 }
 
-func replay(entry *runRecord, digest [sha256.Size]byte) (status.Code, any) {
+func replay(entry *runRecord, digest [sha256.Size]byte) (status.Code, *consultation.Result) {
 	switch {
 	case entry.Digest != digest:
 		return status.IdempotencyConflict, nil
 	case !entry.Done:
 		return status.RunInProgress, nil
 	default:
-		return entry.Code, entry.Result
+		return entry.Code, &entry.Result
 	}
 }
 

@@ -4,15 +4,15 @@
   --ink: #172a24;
   --muted: #526660;
   --soft: #64766f;
-  --accent: #205b49;
-  --accent-dark: #154737;
-  --accent-light: #e0eee7;
-  --line: #dbe5df;
+  --accent: #235a46;
+  --accent-dark: #193f32;
+  --accent-light: #e5eee5;
+  --line: #dce5dc;
   --panel: #fff;
   --danger: #9a3735;
   --sidebar-width: 15.25rem;
   --header-height: 4.5rem;
-  --measure: 47rem;
+  --measure: 48rem;
   --target: 2.75rem;
   --small-icon: 1rem;
   --icon-size: 1.25rem;
@@ -189,9 +189,8 @@ button, a { -webkit-tap-highlight-color: transparent; }
   min-width: 0;
   min-height: 0;
   background:
-    radial-gradient(ellipse at 57% 26%, #e8f4eb 0%, transparent 57%),
-    radial-gradient(ellipse at 100% 0%, #edf3eb 0%, transparent 50%),
-    #f9fbf8;
+    radial-gradient(ellipse at 50% 32%, #ecf2e9 0%, transparent 52%),
+    linear-gradient(145deg, #fbfcf8, #f5f7f1);
 }
 
 .workspace-header {
@@ -236,28 +235,31 @@ button, a { -webkit-tap-highlight-color: transparent; }
 .welcome { align-self: center; padding-block: var(--space-8) var(--space-6); text-align: center; }
 
 .welcome-mark {
-  display: grid;
-  place-items: center;
-  width: 4.5rem;
-  aspect-ratio: 1;
+  display: block;
+  width: clamp(8rem, 20vw, 13.5rem);
   margin-inline: auto;
-  border: 1px solid rgb(37 91 73 / 18%);
-  border-radius: 1.45rem;
-  background: linear-gradient(148deg, #f3fcf7 8%, #d7eee0 95%);
-  color: var(--accent);
-  box-shadow: 0 10px 26px rgb(35 89 70 / 13%), inset 0 1px 1px #fff;
-  animation: settle var(--regular) var(--ease-out) both;
 }
 
-.welcome-mark .icon { width: 2.15rem; height: 2.15rem; stroke-width: 1.45; }
+.welcome-trace {
+  stroke: #82a58e;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  animation: draw-trace 1.6s var(--ease-out) both;
+}
+
+.welcome-node { fill: #b59654; animation: settle .6s .75s var(--ease-out) both; }
+.welcome-emblem { filter: drop-shadow(0 9px 12px rgb(39 79 60 / 15%)); animation: settle .8s var(--ease-out) both; }
+.welcome-emblem use { stroke: var(--accent); stroke-width: 1.4; stroke-linejoin: round; stroke-linecap: round; }
 
 .welcome h1 {
-  margin: var(--space-6) 0 var(--space-3);
+  margin: var(--space-3) 0 var(--space-3);
   color: #182e26;
-  font-size: clamp(2.05rem, 4.3vw, 3.55rem);
-  font-weight: 720;
-  line-height: 1.18;
-  letter-spacing: -.055em;
+  font-family: "Noto Serif SC", "Songti SC", SimSun, Georgia, serif;
+  font-size: clamp(2rem, 4.4vw, 3.35rem);
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: -.035em;
   text-wrap: balance;
 }
 
@@ -286,6 +288,7 @@ button, a { -webkit-tap-highlight-color: transparent; }
 }
 
 .example:hover { transform: translateY(-2px); border-color: #b8d3c4; background: var(--panel); box-shadow: var(--shadow); }
+.example:focus-visible { border-color: #82a58e; }
 .example:active { transform: translateY(0); }
 
 .example-icon {
@@ -434,8 +437,7 @@ textarea::placeholder, input::placeholder { color: var(--soft); opacity: 1; }
 .response-avatar { width: var(--target); height: var(--target); box-shadow: none; }
 .response-avatar .icon { width: var(--icon-size); height: var(--icon-size); }
 .response-header { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; margin: 0 0 var(--space-3); font-size: .9rem; }
-.response-text, .issue-text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.75; }
-.response-text { color: var(--muted); }
+.response-text { margin: 0; color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.75; }
 .response-state { display: inline-flex; align-items: center; gap: var(--space-2); color: var(--soft); font-size: .76rem; font-weight: 500; }
 
 .loading-orb {
@@ -446,8 +448,25 @@ textarea::placeholder, input::placeholder { color: var(--soft); opacity: 1; }
   animation: pulse var(--pulse) ease-in-out infinite alternate;
 }
 
-.issue + .issue { margin-top: var(--space-4); }
-.issue-title { margin: 0 0 var(--space-1); color: var(--accent); font-size: .82rem; }
+.issue {
+  padding: var(--space-4) var(--space-5);
+  border: 1px solid var(--line);
+  border-inline-start: 3px solid #8aa892;
+  border-radius: var(--radius-control);
+  background: rgb(255 255 255 / 82%);
+}
+.issue + .issue { margin-top: var(--space-3); }
+.issue[data-status="needs_clarification"], .issue[data-status="needs_review"],
+.issue[data-status="insufficient_evidence"] { border-inline-start-color: #b59654; }
+.issue[data-status="service_unavailable"] { border-inline-start-color: #b77870; }
+.issue-title { margin: 0 0 var(--space-2); color: var(--accent-dark); font-size: .85rem; }
+.issue-text { color: var(--ink); overflow-wrap: anywhere; line-height: 1.8; }
+.issue-text > * { margin: 0; }
+.issue-text > * + * { margin-top: var(--space-3); }
+.issue-text h4 { font-size: .92rem; }
+.issue-text :is(ol, ul) { padding-inline-start: 1.6em; }
+.issue-text li + li { margin-top: var(--space-1); }
+.issue-text li::marker { color: var(--accent); font-weight: 700; }
 .inline-citations { display: flex; flex-wrap: wrap; gap: var(--space-1); margin-top: var(--space-2); }
 
 .citation-jump {
@@ -527,6 +546,7 @@ textarea::placeholder, input::placeholder { color: var(--soft); opacity: 1; }
 }
 
 @keyframes pulse { from { opacity: .35; } to { opacity: 1; } }
+@keyframes draw-trace { from { stroke-dasharray: 100; stroke-dashoffset: 100; } to { stroke-dasharray: 100; stroke-dashoffset: 0; } }
 
 /* Keep the drawer breakpoint aligned with the matchMedia query in app.js. */
 @media (max-width: 48rem) {
@@ -568,8 +588,6 @@ textarea::placeholder, input::placeholder { color: var(--soft); opacity: 1; }
 }
 
 @media (max-width: 34rem) {
-  .welcome-mark { width: 3.7rem; border-radius: var(--radius-card); }
-  .welcome-mark .icon { width: 1.85rem; height: 1.85rem; }
   .welcome h1 { margin-top: var(--space-4); }
   .examples { grid-template-columns: 1fr; gap: var(--space-2); }
   .example { padding: var(--space-3); }
@@ -579,6 +597,7 @@ textarea::placeholder, input::placeholder { color: var(--soft); opacity: 1; }
   .compose-hint { visibility: hidden; }
   .response { grid-template-columns: minmax(0, 1fr); }
   .response-avatar { display: none; }
+  .issue { padding: var(--space-3) var(--space-4); }
 }
 
 @keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }

@@ -46,6 +46,15 @@ type Turn struct {
 	Result  Result `json:"result"`
 }
 
+type Progress string
+
+const (
+	ProgressAccepted  Progress = "accepted"
+	ProgressSearching Progress = "searching"
+	ProgressChecking  Progress = "checking"
+	ProgressDrafting  Progress = "drafting"
+)
+
 type Service struct {
 	model  agent.Model
 	corpus Corpus
@@ -58,6 +67,13 @@ func New(model agent.Model, source Corpus, limits agent.Limits, logger *slog.Log
 }
 
 func (s *Service) Run(ctx context.Context, input Input, history []Turn) (Result, status.Code) {
+	return s.RunWithProgress(ctx, input, history, nil)
+}
+
+func (s *Service) RunWithProgress(ctx context.Context, input Input, history []Turn, progress func(Progress)) (Result, status.Code) {
+	if progress == nil {
+		progress = func(Progress) {}
+	}
 	input, valid := input.Normalize()
 	result := Result{RunID: rand.Text(), Route: input.Mode, Issues: []Issue{}, Citations: []corpus.Citation{}}
 	if !valid {
@@ -73,6 +89,7 @@ func (s *Service) Run(ctx context.Context, input Input, history []Turn) (Result,
 	if s.corpus == nil {
 		return issue(result, status.ServiceUnavailable, "证据库暂不可用。"), status.CorpusUnavailable
 	}
+	progress(ProgressSearching)
 	snapshot, err := s.corpus.Active(ctx)
 	if ctx.Err() != nil {
 		return stopped(result, ctx.Err())
@@ -96,7 +113,22 @@ func (s *Service) Run(ctx context.Context, input Input, history []Turn) (Result,
 		}
 		return issue(result, status.ServiceUnavailable, "咨询服务暂不可用。"), status.InternalError
 	}
-	run := runner.Run(ctx, agent.Message{Role: agent.RoleUser, Content: input.Message}, modelHistory(history), s.observe(result.RunID))
+	logEvent := s.observe(result.RunID)
+	stage := ProgressSearching
+	run := runner.Run(ctx, agent.Message{Role: agent.RoleUser, Content: input.Message}, modelHistory(history), func(event agent.Event) {
+		logEvent(event)
+		if event.Kind != agent.EventTool || event.Code != status.OK {
+			return
+		}
+		switch {
+		case event.Tool == searchStatutes && stage == ProgressSearching:
+			stage = ProgressChecking
+			progress(stage)
+		case event.Tool == getEvidence && stage != ProgressDrafting:
+			stage = ProgressDrafting
+			progress(stage)
+		}
+	})
 	result.StopReason = run.StopReason
 	if run.StopReason == status.Completed {
 		var answer submittedAnswer
@@ -183,6 +215,7 @@ const systemPrompt = `你是 LawQuery，服务范围为中国大陆的劳动争�
 同一轮可提出多个争点。缺少必要事实时以 needs_clarification 提出问题；缺少法条时用 insufficient_evidence；
 遇到不明确的效力或适用问题用 needs_review；范围外用 out_of_scope。
 最终单独调用 submit_answer，包含 issues 数组。answered 必须有本轮已查阅的 citation_ids，并写出适用条件。
+每个争点先用一句话给出处理建议或回答。用空行分隔结论和适用条件。多个可操作步骤各占一行，以“1. ”、“2. ”开头。不要在正文重复引用编号，由页面统一显示。
 不承诺案件结果、不编造法条或来源、不输出用户的识别信息。非 answered 状态只提供澄清问题或证据状态。`
 
 func modelHistory(history []Turn) [][]agent.Message {
@@ -209,7 +242,7 @@ func modelHistory(history []Turn) [][]agent.Message {
 
 func (s *Service) observe(runID string) func(agent.Event) {
 	if s.logger == nil {
-		return nil
+		return func(agent.Event) {}
 	}
 	return func(event agent.Event) {
 		s.logger.Info("consultation agent", "run_id", runID, "stage", event.Kind, "code", event.Code,

@@ -58,6 +58,12 @@ const issueLabels = new Map(Object.entries({
 }));
 
 const referenceLabels = { case: '参考案例', faq: '官方问答' };
+const progressLabels = {
+  accepted: '已接收请求',
+  searching: '正在检索审核资料',
+  checking: '正在查阅引用原文',
+  drafting: '正在整理答复',
+};
 
 const errorMessages = new Map(Object.entries({
   [codes.badRequest]: '请检查输入内容后重新提交。',
@@ -260,6 +266,12 @@ function renderHeader(turn, statusText = '', loading = false) {
   }
   turn.retryButton = null;
   turn.content.replaceChildren(header);
+  turn.header = header;
+}
+
+function renderProgress(turn, text) {
+  const state = turn.header.querySelector('.response-state');
+  if (state) state.lastChild.textContent = text;
 }
 
 function validSourceURL(value) {
@@ -298,10 +310,57 @@ function citationCard(citation, number) {
   return { card, summary, number };
 }
 
+function appendInlineText(node, text) {
+  for (const [index, part] of text.split(/(\*\*[^*\n]+\*\*)/).entries()) {
+    node.append(index % 2 ? element('strong', '', part.slice(2, -2)) : document.createTextNode(part));
+  }
+}
+
+function issueBody(text) {
+  const body = element('div', 'issue-text');
+  let block;
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line) {
+      block = null;
+      continue;
+    }
+    const heading = /^#{1,6}\s+(.+)$/.exec(line);
+    const ordered = /^(\d{1,3})(?:[.)]\s+|、\s*)(.+)$/.exec(line);
+    const bullet = /^[-*•]\s+(.+)$/.exec(line);
+    if (heading) {
+      const title = element('h4');
+      appendInlineText(title, heading[1]);
+      body.append(title);
+      block = null;
+    } else if (ordered || bullet) {
+      const tag = ordered ? 'ol' : 'ul';
+      if (block?.localName !== tag) {
+        block = element(tag);
+        if (ordered) block.start = Number(ordered[1]);
+        body.append(block);
+      }
+      const item = element('li');
+      appendInlineText(item, ordered ? ordered[2] : bullet[1]);
+      block.append(item);
+    } else {
+      if (block?.localName === 'p') {
+        block.append(document.createElement('br'));
+      } else {
+        block = element('p');
+        body.append(block);
+      }
+      appendInlineText(block, line);
+    }
+  }
+  return body;
+}
+
 function renderIssue(issue, cards) {
-  const item = element('div', 'issue');
+  const item = element('section', 'issue');
+  item.dataset.status = issue.status || '';
   if (issue.status) item.append(element('h3', 'issue-title', issueLabels.get(issue.status) || '处理结果'));
-  if (issue.text) item.append(element('p', 'issue-text', issue.text));
+  if (issue.text) item.append(issueBody(issue.text));
   const refs = element('div', 'inline-citations');
   for (const id of new Set(issue.citation_ids || [])) {
     const reference = cards.get(id);
@@ -350,15 +409,46 @@ function renderResult(turn, result) {
   }
 }
 
-async function api(path, method = 'GET', input, key) {
-  const headers = { Accept: 'application/json' };
+async function readConsultationStream(body, onEvent) {
+  const reader = body.pipeThrough(new TextDecoderStream()).getReader();
+  let pending = '';
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) throw new Error('Consultation stream ended before the result');
+      pending += value;
+      const frames = pending.split(/\r?\n\r?\n/);
+      pending = frames.pop();
+      for (const frame of frames) {
+        let event = '';
+        const data = [];
+        for (const line of frame.split(/\r?\n/)) {
+          if (line.startsWith('event:')) event = line.slice(6).trimStart();
+          if (line.startsWith('data:')) data.push(line.slice(5).replace(/^ /, ''));
+        }
+        if (!data.length) continue;
+        if (event === 'result') return JSON.parse(data.join('\n'));
+        if (event === 'progress' || event === 'issue') onEvent(event, JSON.parse(data.join('\n')));
+      }
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
+
+async function api(path, method = 'GET', input, key, onEvent) {
+  const headers = { Accept: onEvent ? 'text/event-stream' : 'application/json' };
   if (key) headers[idempotencyKey] = key;
   if (input) headers['Content-Type'] = 'application/json';
   const response = await fetch(path, {
     method, headers, credentials: 'same-origin', cache: 'no-store',
     body: input ? JSON.stringify(input) : undefined,
   });
-  const envelope = await response.json();
+  const contentType = response.headers.get('Content-Type')?.split(';')[0];
+  const envelope = onEvent && contentType === 'text/event-stream'
+    ? await readConsultationStream(response.body, onEvent)
+    : await response.json();
   if (typeof envelope?.code !== 'string') throw new Error('Unexpected API response');
   return { code: envelope.code, data: envelope.data, status: response.status };
 }
@@ -446,7 +536,20 @@ async function submit(input, key = createKey(), previousTurn = null) {
   scrollLatest();
 
   try {
-    const { code, data } = await api(paths.consultations, 'POST', input, key);
+    const { code, data } = await api(paths.consultations, 'POST', input, key, (event, payload) => {
+      if (request.cancelling) return;
+      if (event === 'progress' && Object.hasOwn(progressLabels, payload.stage)) {
+        request.action = input.mode === routes.source && payload.stage === 'searching'
+          ? '正在查找原文'
+          : progressLabels[payload.stage];
+        renderProgress(turn, request.action);
+      }
+      if (event === 'issue' && payload.status !== codes.cancelled) {
+        const nearLatest = stage.scrollHeight - stage.scrollTop - stage.clientHeight < 100;
+        turn.content.append(renderIssue(payload, new Map()));
+        if (nearLatest) scrollLatest();
+      }
+    });
     if (resultAvailable(data)) {
       renderResult(turn, data);
       if (code !== codes.ok || isCancelled(data)) appendRetry(request);
@@ -478,7 +581,7 @@ async function cancel() {
   const request = active;
   const restoreFocus = document.activeElement === stop;
   request.cancelling = true;
-  renderHeader(request.turn, '正在停止', true);
+  renderProgress(request.turn, '正在停止');
   syncControls();
   if (restoreFocus) focusInput();
   try {
@@ -489,7 +592,7 @@ async function cancel() {
   }
   if (active !== request) return;
   request.cancelling = false;
-  renderHeader(request.turn, request.action, true);
+  renderProgress(request.turn, request.action);
   showNotice('暂时无法停止，可再次点击停止。');
   syncControls();
 }

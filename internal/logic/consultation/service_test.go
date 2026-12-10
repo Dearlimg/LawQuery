@@ -2,6 +2,7 @@ package consultation
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 
@@ -78,7 +79,16 @@ func TestAgentRejectsInventedCitationAndUsesVerifiedExcerpt(t *testing.T) {
 		}
 	})
 	service := New(model, source, agent.DefaultLimits(), nil)
-	result, code := service.Run(t.Context(), Input{Message: "测试问题 demo@example.com"}, nil)
+	progress := []Progress{}
+	result, code := service.RunWithProgress(
+		t.Context(),
+		Input{Message: "测试问题 demo@example.com"},
+		nil,
+		func(stage Progress) { progress = append(progress, stage) },
+	)
+	if !slices.Equal(progress, []Progress{ProgressSearching, ProgressChecking, ProgressDrafting}) {
+		t.Fatalf("unexpected progress sequence: %v", progress)
+	}
 	if code != status.OK || result.Status != status.Answered || source.searches != 1 ||
 		len(result.Citations) != 1 || result.Citations[0].Excerpt != "合成测试内容" {
 		t.Fatalf("unexpected result: %+v / %s (searches %d)", result, code, source.searches)

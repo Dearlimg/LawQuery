@@ -79,7 +79,12 @@ paths:
         Runs an agent consultation or looks up an article in the reviewed
         corpus. Use the visitor cookie returned by the current-conversation
         endpoint. Repeating the same key and normalized input after a run
-        ends returns its stored HTTP status and result with a fresh request ID.
+        ends returns its stored outcome with a fresh request ID. For JSON
+        responses the original HTTP status is replayed.
+        Send Accept: text/event-stream for a streamed response. Once accepted,
+        the stream uses HTTP 200 and sends the application code in its final
+        result event. Errors before admission still return HTTP JSON responses.
+        A completed replay can be requested in either representation.
       security:
         - visitorSession: []
       parameters:
@@ -98,7 +103,21 @@ paths:
                 - $ref: '#/components/schemas/SourceLookupInput'
       responses:
         '200':
-          $ref: '#/components/responses/ConsultationResult'
+          description: JSON consultation result or a server-sent event stream.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ConsultationEnvelope'}
+            text/event-stream:
+              schema:
+                type: string
+                description: |
+                  Each event has JSON in its data field. A new run first sends
+                  progress events with a stage (accepted, searching, checking,
+                  or drafting). After validation and persistence, issue events
+                  carry individual Issue objects. A single result event carries
+                  the authoritative ConsultationEnvelope, including citations and
+                  the application status code. On disconnect before result,
+                  the same key and input can recover the stored outcome.
         '400':
           description: The idempotency key, JSON body, or consultation fields are invalid (bad_request).
           content:
