@@ -1,47 +1,95 @@
 openapi: 3.1.0
 info:
   title: LawQuery API
-  version: 0.1.0
-  description: M1 defines the consultation API contract. The M1 server serves the health endpoints.
+  version: 0.2.0
+  description: |
+    Health probes and consultation endpoints for the LawQuery service.
+    JSON responses include code, message, data, and request_id. The server
+    sends the same request ID in X-Request-ID. Unknown paths return 404
+    (not_found) and unsupported methods on known paths return 405
+    (method_not_allowed). Both errors have null data.
 paths:
   /health/live:
     get:
       operationId: liveness
       responses:
         '200':
-          description: Process is live.
+          description: Process is live (ok).
           content:
             application/json:
-              schema:
-                type: object
-                required: [status]
-                properties:
-                  status: {const: ok}
+              schema: {$ref: '#/components/schemas/EmptyEnvelope'}
+        '500':
+          $ref: '#/components/responses/InternalError'
   /health/ready:
     get:
       operationId: readiness
       responses:
         '200':
-          description: Ready or degraded when only PostgreSQL is unavailable.
+          description: All dependencies are ready (ok), or only PostgreSQL is unavailable (degraded).
           content:
             application/json:
-              schema: {$ref: '#/components/schemas/Readiness'}
+              schema: {$ref: '#/components/schemas/ReadinessEnvelope'}
+        '500':
+          $ref: '#/components/responses/InternalError'
         '503':
-          description: MySQL or Redis is unavailable.
+          description: MySQL or Redis is unavailable (unavailable).
           content:
             application/json:
-              schema: {$ref: '#/components/schemas/Readiness'}
+              schema: {$ref: '#/components/schemas/ReadinessEnvelope'}
+  /api/v1/conversations/current:
+    get:
+      operationId: getCurrentConversation
+      description: |
+        Reads the visitor's current conversation or starts a new one when the
+        cookie is missing, unknown, or expired. Conversations live in process
+        memory. A session with no active run can expire after 30 minutes idle
+        or 2 hours total.
+      security:
+        - {}
+        - visitorSession: []
+      responses:
+        '200':
+          $ref: '#/components/responses/CurrentConversation'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    delete:
+      operationId: clearCurrentConversation
+      description: |
+        Clears the current conversation, requests cancellation of any active
+        run, and starts a new conversation. Also starts a conversation when
+        the cookie is missing, unknown, or expired.
+      security:
+        - {}
+        - visitorSession: []
+      responses:
+        '200':
+          $ref: '#/components/responses/CurrentConversation'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
   /api/v1/consultations:
     post:
       operationId: createConsultation
+      description: |
+        Runs an agent consultation or looks up an article in the reviewed
+        corpus. Use the visitor cookie returned by the current-conversation
+        endpoint. Repeating the same key and normalized input after a run
+        ends returns its stored HTTP status and result with a fresh request ID.
       security:
         - visitorSession: []
-        - accountSession: []
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
-        - $ref: '#/components/parameters/CSRFToken'
       requestBody:
         required: true
+        description: |
+          Send one application/json object in at most 16 KiB. The server
+          trims surrounding whitespace from text fields before validation.
+          The length limits below apply to the trimmed values.
         content:
           application/json:
             schema:
@@ -50,173 +98,255 @@ paths:
                 - $ref: '#/components/schemas/SourceLookupInput'
       responses:
         '200':
-          description: Completed or recoverable consultation outcome. Matching replays return the stored outcome.
+          $ref: '#/components/responses/ConsultationResult'
+        '400':
+          description: The idempotency key, JSON body, or consultation fields are invalid (bad_request).
           content:
             application/json:
-              schema: {$ref: '#/components/schemas/Consultation'}
+              schema: {$ref: '#/components/schemas/EmptyEnvelope'}
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: The visitor conversation is missing or expired (not_found).
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/EmptyEnvelope'}
         '409':
-          description: Input differs for the same key, or a different run is active in the conversation.
+          description: |
+            The key is already bound to different input (idempotency_conflict)
+            or a run is active in this conversation (run_in_progress).
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/EmptyEnvelope'}
+        '413':
+          description: The JSON body exceeds 16 KiB (payload_too_large).
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/EmptyEnvelope'}
+        '415':
+          description: Content-Type must be application/json (unsupported_media_type).
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/EmptyEnvelope'}
         '429':
-          description: Request quota exhausted before starting the run.
-          headers:
-            Retry-After:
-              schema: {type: integer, minimum: 0}
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
         '503':
-          description: Dependency failure prevented a usable outcome.
+          $ref: '#/components/responses/ConsultationUnavailable'
         '504':
-          description: The deadline expired before a usable outcome was available.
+          $ref: '#/components/responses/ConsultationTimeout'
   /api/v1/consultations/cancel:
     post:
       operationId: cancelConsultation
+      description: |
+        Use the same visitor cookie and idempotency key as the original
+        submission. If the run already ended, this returns its stored HTTP
+        status and result. For an active run, 202 acknowledges the request
+        while the run stops.
       security:
         - visitorSession: []
-        - accountSession: []
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
-        - $ref: '#/components/parameters/CSRFToken'
       responses:
         '200':
-          description: Run was already terminal.
-          content:
-            application/json:
-              schema: {$ref: '#/components/schemas/Consultation'}
+          $ref: '#/components/responses/ConsultationResult'
         '202':
-          description: Cancellation requested for the current owner's run.
-        '404':
-          description: No owned run exists with this key.
-  /api/v1/conversations:
-    get:
-      operationId: listConversations
-      security:
-        - accountSession: []
-      responses:
-        '200':
-          description: Conversations accessible to the signed-in owner.
+          description: Cancellation requested for the active run (cancel_requested).
           content:
             application/json:
-              schema:
-                type: object
-                required: [items]
-                properties:
-                  items:
-                    type: array
-                    items: {$ref: '#/components/schemas/ConversationSummary'}
-  /api/v1/conversations/{id}:
-    parameters:
-      - name: id
-        in: path
-        required: true
-        schema: {type: string}
-    get:
-      operationId: getConversation
-      security:
-        - visitorSession: []
-        - accountSession: []
-      responses:
-        '200':
-          description: Owned conversation and its visible history.
+              schema: {$ref: '#/components/schemas/EmptyEnvelope'}
+        '400':
+          description: The idempotency key is missing or invalid (bad_request).
           content:
             application/json:
-              schema:
-                allOf:
-                  - $ref: '#/components/schemas/ConversationSummary'
-                  - type: object
-                    required: [turns]
-                    properties:
-                      turns:
-                        type: array
-                        items: {$ref: '#/components/schemas/Consultation'}
+              schema: {$ref: '#/components/schemas/EmptyEnvelope'}
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
-          description: No owned conversation with this identifier.
-    delete:
-      operationId: deleteConversation
-      parameters:
-        - $ref: '#/components/parameters/CSRFToken'
-      security:
-        - visitorSession: []
-        - accountSession: []
-      responses:
-        '204':
-          description: Conversation cleared.
-        '404':
-          description: No owned conversation with this identifier.
+          description: The current visitor conversation has no run for this key (not_found).
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/EmptyEnvelope'}
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ConsultationUnavailable'
+        '504':
+          $ref: '#/components/responses/ConsultationTimeout'
 components:
   parameters:
     IdempotencyKey:
       name: Idempotency-Key
       in: header
       required: true
-      schema: {type: string, minLength: 1, maxLength: 128}
-    CSRFToken:
-      name: X-CSRF-Token
-      in: header
-      required: true
-      schema: {type: string, minLength: 1}
+      description: Use a unique key per submission within the visitor conversation.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 128
+        pattern: '^[A-Za-z0-9][A-Za-z0-9_-]*$'
   securitySchemes:
     visitorSession:
       type: apiKey
       in: cookie
       name: lawquery_visitor
-    accountSession:
-      type: apiKey
-      in: cookie
-      name: lawquery_session
+  responses:
+    CurrentConversation:
+      description: Current conversation (ok).
+      headers:
+        Set-Cookie:
+          required: true
+          description: lawquery_visitor session cookie with Path=/, HttpOnly, and SameSite=Strict. On HTTPS it also has Secure.
+          schema: {type: string}
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Envelope'
+              - properties:
+                  data: {$ref: '#/components/schemas/Conversation'}
+    ConsultationResult:
+      description: |
+        Completed or recoverable outcome (ok). Inspect data.status for the
+        consultation outcome. A run interrupted by a model failure or
+        deadline can still return retrieval_only when it has evidence.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ConsultationEnvelope'}
+    Forbidden:
+      description: The request failed the same-origin check (forbidden).
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/EmptyEnvelope'}
+    RateLimited:
+      description: Session capacity, concurrent-run capacity, visitor quota, or source rate limit reached (rate_limited).
+      headers:
+        Retry-After:
+          required: true
+          description: Suggested retry delay in seconds.
+          schema: {type: integer, const: 60}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/EmptyEnvelope'}
+    InternalError:
+      description: Internal error (internal_error). Consultation results may include a service_unavailable outcome.
+      content:
+        application/json:
+          schema:
+            oneOf:
+              - $ref: '#/components/schemas/EmptyEnvelope'
+              - $ref: '#/components/schemas/ConsultationEnvelope'
+    ConsultationUnavailable:
+      description: The model or reviewed corpus is unavailable (model_unavailable or corpus_unavailable).
+      content:
+        application/json:
+          schema:
+            oneOf:
+              - $ref: '#/components/schemas/EmptyEnvelope'
+              - $ref: '#/components/schemas/ConsultationEnvelope'
+    ConsultationTimeout:
+      description: The consultation deadline expired before a usable outcome (consultation_timeout).
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ConsultationEnvelope'}
   schemas:
-    Readiness:
+    Envelope:
       type: object
-      required: [status, dependencies]
+      required: [code, message, data, request_id]
       properties:
-        status: {enum: [ok, degraded, unavailable]}
-        dependencies:
-          type: object
-          required: [mysql, redis, postgres]
-          properties:
-            mysql: {type: boolean}
-            redis: {type: boolean}
-            postgres: {type: boolean}
+        code:
+          enum: [ok, degraded, unavailable, cancel_requested, bad_request, forbidden, not_found, method_not_allowed, idempotency_conflict, run_in_progress, payload_too_large, unsupported_media_type, rate_limited, internal_error, model_unavailable, corpus_unavailable, consultation_timeout]
+        message: {type: string}
+        data: {}
+        request_id: {type: string}
+    EmptyEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - properties:
+            data: {type: 'null'}
+    ReadinessEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - properties:
+            data:
+              type: object
+              required: [dependencies]
+              properties:
+                dependencies:
+                  type: object
+                  required: [mysql, redis, postgres]
+                  properties:
+                    mysql: {type: boolean}
+                    redis: {type: boolean}
+                    postgres: {type: boolean}
+    ConsultationEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - properties:
+            data: {$ref: '#/components/schemas/Consultation'}
     AgentInput:
       type: object
       additionalProperties: false
       required: [message]
       properties:
-        mode: {const: agent, default: agent}
-        message: {type: string, minLength: 1}
-        conversation_id: {type: string}
+        mode: {enum: [agent, '', null], default: agent}
+        message: {type: string, minLength: 1, maxLength: 2000}
+        statute_name: {$ref: '#/components/schemas/BlankInput'}
+        article: {$ref: '#/components/schemas/BlankInput'}
+        applicable_date: {$ref: '#/components/schemas/BlankInput'}
     SourceLookupInput:
       type: object
       additionalProperties: false
       required: [mode, statute_name, article]
       properties:
         mode: {const: source_lookup}
-        statute_name: {type: string, minLength: 1}
-        article: {type: string, minLength: 1}
-        applicable_date: {type: string, format: date}
-        conversation_id: {type: string}
-    ConversationSummary:
+        message: {$ref: '#/components/schemas/BlankInput'}
+        statute_name: {type: string, minLength: 1, maxLength: 150}
+        article: {type: string, minLength: 1, maxLength: 48}
+        applicable_date:
+          description: Lookup date. A missing or blank date uses the corpus release's last verified date.
+          anyOf:
+            - type: string
+              format: date
+            - $ref: '#/components/schemas/BlankInput'
+    BlankInput:
+      type: [string, 'null']
+      pattern: '^\s*$'
+    Conversation:
       type: object
-      required: [id, updated_at]
+      required: [id, turns]
       properties:
         id: {type: string}
-        updated_at: {type: string, format: date-time}
+        turns:
+          type: array
+          maxItems: 12
+          items:
+            type: object
+            required: [message, result]
+            properties:
+              message: {type: string}
+              result: {$ref: '#/components/schemas/Consultation'}
     Consultation:
       type: object
-      required: [conversation_id, run_id, corpus_release_id, verified_on, route, issues, citations]
+      required: [conversation_id, run_id, route, status, corpus_release_id, verified_on, issues, citations]
       properties:
         conversation_id: {type: string}
         run_id: {type: string}
+        route: {enum: [agent, source_lookup]}
+        status: {$ref: '#/components/schemas/ConsultationStatus'}
+        stop_reason:
+          description: Present when the model loop reports a stop or the run ends by cancellation or timeout.
+          enum: [completed, timeout, user_cancelled, token_budget, tool_budget, model_budget, model_error, invalid_model_output, terminal_rejected]
         corpus_release_id: {type: [string, 'null']}
         verified_on: {type: [string, 'null'], format: date}
-        route: {enum: [agent, source_lookup]}
-        stop_reason: {type: string}
         issues:
           type: array
           items:
             type: object
-            required: [id, status, citation_ids]
+            required: [status, text, citation_ids]
             properties:
-              id: {type: string}
-              status:
-                enum: [source_lookup, answered, needs_clarification, out_of_scope, insufficient_evidence, needs_review, retrieval_only, service_unavailable]
+              status: {$ref: '#/components/schemas/ConsultationStatus'}
               text: {type: string}
               citation_ids:
                 type: array
@@ -224,22 +354,17 @@ components:
         citations:
           type: array
           items: {$ref: '#/components/schemas/Citation'}
-        memory_proposals:
-          type: array
-          items:
-            type: object
-            required: [id, content]
-            properties:
-              id: {type: string}
-              content: {type: string}
+    ConsultationStatus:
+      enum: [answered, needs_clarification, out_of_scope, insufficient_evidence, needs_review, source_lookup, retrieval_only, service_unavailable, cancelled]
     Citation:
       type: object
-      required: [id, title, version_id, source_url, excerpt, start_byte, end_byte]
+      required: [id, title, article, version_id, source_url, excerpt, start_byte, end_byte]
       properties:
         id: {type: string}
         title: {type: string}
+        article: {type: string}
         version_id: {type: string}
         source_url: {type: string, format: uri}
         excerpt: {type: string}
-        start_byte: {type: integer, minimum: 0, description: Inclusive offset in UTF-8 source.}
-        end_byte: {type: integer, minimum: 1, description: Exclusive offset in UTF-8 source.}
+        start_byte: {type: integer, minimum: 0, description: Inclusive byte offset in the UTF-8 source.}
+        end_byte: {type: integer, minimum: 1, description: Exclusive byte offset in the UTF-8 source.}

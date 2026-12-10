@@ -40,7 +40,7 @@ type tool struct {
 func (c *Client) Complete(ctx context.Context, request agent.Request) (agent.Response, error) {
 	tools := make([]tool, 0, len(request.Tools))
 	for _, definition := range request.Tools {
-		tools = append(tools, tool{Type: "function", Function: definition})
+		tools = append(tools, tool{Type: agent.FunctionType, Function: definition})
 	}
 	body, err := json.Marshal(struct {
 		Model     string            `json:"model"`
@@ -85,7 +85,7 @@ func (c *Client) Complete(ctx context.Context, request agent.Request) (agent.Res
 		} `json:"usage"`
 	}
 	if err := json.Unmarshal(data, &result); err != nil || len(result.Choices) != 1 ||
-		result.Choices[0].Message.Role != "assistant" {
+		result.Choices[0].Message.Role != agent.RoleAssistant {
 		return agent.Response{}, errors.New("malformed model response")
 	}
 	choice := result.Choices[0]

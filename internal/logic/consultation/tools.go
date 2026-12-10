@@ -1,0 +1,193 @@
+package consultation
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+
+	"LawQuery/internal/dao/corpus"
+	"LawQuery/internal/logic/agent"
+	"LawQuery/internal/status"
+)
+
+const (
+	searchStatutes = "search_statutes"
+	getEvidence    = "get_evidence"
+	submitAnswer   = "submit_answer"
+
+	maxSearchRunes = 80
+	maxIssueRunes  = 600
+	maxIssues      = 4
+	maxCitations   = 6
+)
+
+type runState struct {
+	source   Corpus
+	snapshot corpus.Snapshot
+	byQuery  map[string][]corpus.Citation
+	byID     map[string]corpus.Citation
+	read     map[string]bool
+	order    []string
+}
+
+func newRunState(source Corpus, snapshot corpus.Snapshot) *runState {
+	return &runState{
+		source: source, snapshot: snapshot, byQuery: make(map[string][]corpus.Citation),
+		byID: make(map[string]corpus.Citation), read: make(map[string]bool), order: []string{},
+	}
+}
+
+func (s *runState) tools() []agent.Tool {
+	return []agent.Tool{
+		{
+			Definition: agent.Definition{
+				Name:        searchStatutes,
+				Description: "在本轮已审核快照中按关键词查找候选法条。输入简短法条名、概念或用语，不包含个人信息。",
+				Parameters: json.RawMessage(fmt.Sprintf(
+					`{"type":"object","properties":{"query":{"type":"string","minLength":1,"maxLength":%d}},"required":["query"],"additionalProperties":false}`,
+					maxSearchRunes,
+				)),
+			},
+			Run: s.search,
+		},
+		{
+			Definition: agent.Definition{
+				Name: getEvidence, Description: "根据本轮候选资料 ID 读取审核原文和官方来源。",
+				Parameters: json.RawMessage(
+					`{"type":"object","properties":{"id":{"type":"string","minLength":1}},"required":["id"],"additionalProperties":false}`,
+				),
+			},
+			Run: s.get,
+		},
+		{
+			Definition: agent.Definition{
+				Name: submitAnswer, Description: "独立提交最终争点。answered 的引用必须来自本轮 get_evidence。",
+				Parameters: json.RawMessage(fmt.Sprintf(`{
+					"type":"object","additionalProperties":false,"required":["issues"],
+					"properties":{"issues":{"type":"array","minItems":1,"maxItems":%d,"items":{
+						"type":"object","additionalProperties":false,"required":["status","text","citation_ids"],
+						"properties":{"status":{"enum":[%q,%q,%q,%q,%q]},
+							"text":{"type":"string","maxLength":%d},
+							"citation_ids":{"type":"array","maxItems":%d,"uniqueItems":true,"items":{"type":"string"}}}
+					}}}
+				}`, maxIssues, status.Answered, status.NeedsClarification, status.NeedsReview,
+					status.OutOfScope, status.InsufficientEvidence, maxIssueRunes, maxCitations)),
+			},
+			Run: s.submit, Terminal: true,
+		},
+	}
+}
+
+type candidate struct {
+	ID      string `json:"id"`
+	Title   string `json:"title"`
+	Article string `json:"article"`
+}
+
+func (s *runState) search(ctx context.Context, args json.RawMessage) (json.RawMessage, error) {
+	var input struct{ Query string }
+	if err := json.Unmarshal(args, &input); err != nil {
+		return nil, agent.Rejection{Code: status.InvalidArguments}
+	}
+	keyword := strings.TrimSpace(redact(input.Query))
+	if !validText(keyword, maxSearchRunes) {
+		return nil, agent.Rejection{Code: status.InvalidArguments}
+	}
+	matches, exists := s.byQuery[keyword]
+	if !exists && s.snapshot.ID != "" {
+		found, err := s.source.Find(ctx, s.snapshot, corpus.Query{Keyword: keyword})
+		if err != nil {
+			return nil, agent.Rejection{Code: status.CorpusUnavailable}
+		}
+		matches = found[:min(len(found), maxCitations)]
+		s.byQuery[keyword] = matches
+	}
+
+	candidates := make([]candidate, 0, len(matches))
+	for _, source := range matches {
+		if _, prior := s.byID[source.ID]; !prior {
+			s.byID[source.ID] = source
+			s.order = append(s.order, source.ID)
+		}
+		candidates = append(candidates, candidate{ID: source.ID, Title: source.Title, Article: source.Article})
+	}
+	return json.Marshal(candidates)
+}
+
+func (s *runState) get(_ context.Context, args json.RawMessage) (json.RawMessage, error) {
+	var input struct{ ID string }
+	if err := json.Unmarshal(args, &input); err != nil {
+		return nil, agent.Rejection{Code: status.InvalidArguments}
+	}
+	evidence, ok := s.byID[input.ID]
+	if !ok {
+		return nil, agent.Rejection{Code: status.InvalidCitation}
+	}
+	s.read[input.ID] = true
+	return json.Marshal(evidence)
+}
+
+type submittedAnswer struct {
+	Issues []Issue `json:"issues"`
+}
+
+func (s *runState) submit(_ context.Context, args json.RawMessage) (json.RawMessage, error) {
+	var answer submittedAnswer
+	if err := json.Unmarshal(args, &answer); err != nil || len(answer.Issues) == 0 {
+		return nil, agent.Rejection{Code: status.InvalidArguments}
+	}
+	for index := range answer.Issues {
+		item := &answer.Issues[index]
+		for _, id := range item.CitationIDs {
+			if !s.read[id] {
+				return nil, agent.Rejection{Code: status.InvalidCitation}
+			}
+		}
+		item.Text = redact(strings.TrimSpace(item.Text))
+		switch item.Status {
+		case status.Answered:
+			if len(item.CitationIDs) == 0 {
+				return nil, agent.Rejection{Code: status.InvalidCitation}
+			}
+			if !validText(item.Text, maxIssueRunes) {
+				return nil, agent.Rejection{Code: status.InvalidArguments}
+			}
+		case status.NeedsClarification:
+			if !validText(item.Text, maxIssueRunes) {
+				return nil, agent.Rejection{Code: status.InvalidArguments}
+			}
+		case status.NeedsReview:
+			item.Text = "当前资料不足以核对适用条件或版本，需要进一步核实。"
+		case status.InsufficientEvidence:
+			item.Text = "当前审核资料不足以支持这一争点的结论。"
+		case status.OutOfScope:
+			item.Text = "这一争点超出当前支持的劳动争议和民事合同范围。"
+		default:
+			return nil, agent.Rejection{Code: status.InvalidArguments}
+		}
+	}
+	return json.Marshal(answer)
+}
+
+func (s *runState) evidence() []corpus.Citation {
+	found := make([]corpus.Citation, 0, min(len(s.order), maxCitations))
+	for _, id := range s.order[:min(len(s.order), maxCitations)] {
+		found = append(found, s.byID[id])
+	}
+	return found
+}
+
+func (s *runState) cited(issues []Issue) []corpus.Citation {
+	found := []corpus.Citation{}
+	seen := make(map[string]bool)
+	for _, issue := range issues {
+		for _, id := range issue.CitationIDs {
+			if !seen[id] {
+				found = append(found, s.byID[id])
+				seen[id] = true
+			}
+		}
+	}
+	return found
+}

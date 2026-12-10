@@ -2,6 +2,8 @@ package agent
 
 import "encoding/json"
 
+const modelFramingAllowance = 32
+
 func (r *Runner) request(
 	system []Message,
 	history [][]Message,
@@ -31,5 +33,5 @@ func (r *Runner) request(
 func estimate(value any) int {
 	data, _ := json.Marshal(value)
 	// Charge one token per wire byte plus framing as a conservative input reservation.
-	return len(data) + 32
+	return len(data) + modelFramingAllowance
 }

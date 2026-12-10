@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#edf3ef">
+  <title>LawQuery · 法律咨询助手</title>
+  <link rel="icon" type="image/svg+xml" href="/assets/favicon.svg">
+  <link rel="stylesheet" href="/assets/app.css">
+  <script src="/assets/app.js" defer></script>
+</head>
+<body>
+  <svg class="icon-library" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="icon-mark" viewBox="0 0 24 24">
+      <path d="M12 3v17M8 20h8M4 8h16M5 8l-3 6h6L5 8Zm14 0-3 6h6l-3-6Z"/>
+      <path d="M12 3v1"/>
+    </symbol>
+    <symbol id="icon-chat" viewBox="0 0 24 24"><path d="M7 18.5 3.5 21v-5.7A8.5 8.5 0 1 1 7 18.5Z"/><path d="M8 10.5h8M8 14h5"/></symbol>
+    <symbol id="icon-book" viewBox="0 0 24 24"><path d="M12 5.5C9 3.8 6 3.6 3 4.8v14c3-1.2 6-1 9 .7 3-1.7 6-1.9 9-.7v-14c-3-1.2-6-1-9 .7Zm0 0v14M6.5 8.5l2.5.1m-2.5 3.2 2.5.1m6-3.3 2.5-.1M15 12l2.5-.1"/></symbol>
+    <symbol id="icon-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h12M4 17h16"/></symbol>
+    <symbol id="icon-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+    <symbol id="icon-person" viewBox="0 0 24 24"><circle cx="12" cy="8" r="3"/><path d="M4.5 20v-1a6 6 0 0 1 6-6h3a6 6 0 0 1 6 6v1"/></symbol>
+    <symbol id="icon-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/></symbol>
+    <symbol id="icon-write" viewBox="0 0 24 24"><path d="M12 5H5v14h14v-7M10 14l3-.5 7-7-2.5-2.5-7 7L10 14Z"/></symbol>
+    <symbol id="icon-arrow-up" viewBox="0 0 24 24"><path d="M12 19V5m-6 6 6-6 6 6"/></symbol>
+    <symbol id="icon-arrow-right" viewBox="0 0 24 24"><path d="M4.5 12h14m-6-6 6 6-6 6"/></symbol>
+    <symbol id="icon-external" viewBox="0 0 24 24"><path d="M13 5h6v6m0-6-8 8m6 0v6H5V7h6"/></symbol>
+    <symbol id="icon-stop" viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="1.5"/></symbol>
+    <symbol id="icon-repeat" viewBox="0 0 24 24"><path d="M20 7v5h-5m4.2 0a7.5 7.5 0 1 0-.8 4"/></symbol>
+    <symbol id="icon-chevron" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+  </svg>
+
+  <aside id="navigation" class="sidebar" aria-label="导航">
+    <div class="brand">
+      <span class="brand-mark"><svg class="icon" aria-hidden="true"><use href="#icon-mark"/></svg></span>
+      <div><strong>LawQuery</strong><span>法律咨询助手</span></div>
+      <button id="close-navigation" class="icon-button sidebar-close" type="button" aria-label="关闭导航">
+        <svg class="icon" aria-hidden="true"><use href="#icon-close"/></svg>
+      </button>
+    </div>
+
+    <nav class="navigation-group" aria-label="工具">
+      <h2 class="group-title">工作区</h2>
+      <button type="button" class="nav-button" data-mode="agent" aria-pressed="true">
+        <svg class="icon" aria-hidden="true"><use href="#icon-chat"/></svg>咨询助手
+      </button>
+      <button type="button" class="nav-button" data-mode="source_lookup" aria-pressed="false">
+        <svg class="icon" aria-hidden="true"><use href="#icon-book"/></svg>法条原文
+      </button>
+    </nav>
+
+    <section class="history" aria-labelledby="history-title">
+      <div class="history-heading">
+        <h2 id="history-title" class="group-title">当前会话</h2>
+        <button id="clear-conversation" class="icon-button" type="button" aria-label="清空会话" title="清空会话" disabled>
+          <svg class="icon" aria-hidden="true"><use href="#icon-write"/></svg>
+        </button>
+      </div>
+      <p id="empty-history" class="empty-history">暂无咨询记录</p>
+      <ol id="history-list" class="history-list"></ol>
+    </section>
+
+    <div class="sidebar-footer">
+      <button class="nav-button privacy-button" data-open-privacy type="button">
+        <svg class="icon" aria-hidden="true"><use href="#icon-info"/></svg>隐私与使用说明
+      </button>
+    </div>
+  </aside>
+  <button id="navigation-overlay" class="navigation-overlay" type="button" aria-label="关闭导航" tabindex="-1" hidden></button>
+
+  <main id="workspace" class="workspace">
+    <header class="workspace-header">
+      <div class="workspace-title">
+        <button id="open-navigation" class="icon-button menu-button" type="button" aria-controls="navigation" aria-expanded="false" aria-label="打开导航">
+          <svg class="icon" aria-hidden="true"><use href="#icon-menu"/></svg>
+        </button>
+        <span id="workspace-mode">咨询助手</span>
+      </div>
+      <div class="session-label"><svg class="icon" aria-hidden="true"><use href="#icon-person"/></svg><span>匿名会话</span></div>
+    </header>
+
+    <section id="stage" class="stage" aria-label="咨询工作区">
+      <div id="welcome" class="welcome measure">
+        <div class="welcome-mark"><svg class="icon" aria-hidden="true"><use id="welcome-icon" href="#icon-mark"/></svg></div>
+        <h1 id="welcome-title">你想咨询什么？</h1>
+        <p id="welcome-description">咨询中国大陆的劳动争议或民事合同问题，逐条核对法律依据。</p>
+        <div id="examples" class="examples" aria-label="示例问题">
+          <button type="button" class="example" data-example="labor">
+            <span class="example-icon"><svg class="icon" aria-hidden="true"><use href="#icon-chat"/></svg></span>
+            <span class="example-copy"><strong>劳动争议</strong><span>公司拖欠工资，我可以怎么处理？</span></span>
+            <svg class="icon example-arrow" aria-hidden="true"><use href="#icon-arrow-right"/></svg>
+          </button>
+          <button type="button" class="example" data-example="contract">
+            <span class="example-icon"><svg class="icon" aria-hidden="true"><use href="#icon-book"/></svg></span>
+            <span class="example-copy"><strong>民事合同</strong><span>对方签了合同却未履约，我该怎么办？</span></span>
+            <svg class="icon example-arrow" aria-hidden="true"><use href="#icon-arrow-right"/></svg>
+          </button>
+        </div>
+      </div>
+      <section id="conversation" class="conversation measure" aria-label="会话内容" hidden></section>
+    </section>
+
+    <div class="composer-area">
+      <div class="measure">
+        <div id="notice" class="notice" hidden>
+          <p id="notice-text" role="status"></p>
+          <button id="reload-session" class="text-button" type="button" hidden>重新连接</button>
+        </div>
+        <form id="composer" class="composer" aria-label="提交咨询">
+          <div id="agent-fields" class="agent-fields">
+            <label for="message" class="visually-hidden">咨询问题</label>
+            <textarea id="message" rows="2" placeholder="描述你的问题，隐去姓名、证件号码等个人信息。"></textarea>
+          </div>
+          <div id="source-fields" class="source-fields" hidden>
+            <label for="statute">法规名称<input id="statute" type="text" placeholder="例如 劳动合同法" autocomplete="off" disabled required></label>
+            <label for="article">条文编号<input id="article" type="text" placeholder="例如 第八十二条" autocomplete="off" disabled required></label>
+            <label for="applicable-date">适用日期 <small>选填</small><input id="applicable-date" type="date" disabled></label>
+          </div>
+          <div class="composer-toolbar">
+            <p id="compose-hint" class="compose-hint">Enter 发送 · Shift + Enter 换行</p>
+            <button id="stop-run" class="submit-button stop-button" type="button" aria-label="停止生成" title="停止生成" hidden>
+              <span id="stop-label">停止</span><svg class="icon" aria-hidden="true"><use href="#icon-stop"/></svg>
+            </button>
+            <button id="send" class="submit-button" type="submit" disabled>
+              <span id="send-label">发送</span><svg class="icon" aria-hidden="true"><use href="#icon-arrow-up"/></svg>
+            </button>
+          </div>
+        </form>
+        <p class="service-note">法律信息仅供参考<span aria-hidden="true"> · </span><button class="text-button" data-open-privacy type="button">咨询处理说明</button></p>
+      </div>
+    </div>
+  </main>
+
+  <dialog id="clear-dialog" class="dialog" aria-labelledby="clear-title">
+    <form method="dialog">
+      <h2 id="clear-title">清空当前会话？</h2>
+      <p>清空后将移除当前会话中的咨询记录和上下文。</p>
+      <div class="dialog-actions">
+        <button class="secondary-button" value="cancel" autofocus>取消</button>
+        <button class="submit-button destructive-button" value="confirm">确认清空</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="privacy-dialog" class="dialog" aria-labelledby="privacy-title">
+    <form method="dialog">
+      <h2 id="privacy-title">隐私与使用说明</h2>
+      <p>请在提交前隐去姓名、证件号码、联系方式和完整住址。咨询模式可能使用第三方模型处理问题和相关会话内容。法条原文查询会按名称、条号和适用日期检索。</p>
+      <p>回答用于了解法律信息和核对出处。处理涉及具体争议时，请结合事实与适用版本判断。</p>
+      <div class="dialog-actions"><button class="submit-button" autofocus>关闭</button></div>
+    </form>
+  </dialog>
+
+  <div id="announcer" class="visually-hidden" role="status" aria-live="polite"></div>
+</body>
+</html>

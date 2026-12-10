@@ -2,12 +2,16 @@ package controller
 
 import (
 	"context"
-	"net/http"
+	"io"
 	"sync"
 	"time"
 
+	"LawQuery/internal/status"
+	"LawQuery/internal/web"
 	"github.com/gin-gonic/gin"
 )
+
+const healthTimeout = 2 * time.Second
 
 type Dependencies struct {
 	MySQL    func(context.Context) error
@@ -15,38 +19,45 @@ type Dependencies struct {
 	Postgres func(context.Context) error
 }
 
-func New(deps Dependencies) *gin.Engine {
+func New(deps Dependencies, opts ...Option) *gin.Engine {
+	var options Options
+	for _, apply := range opts {
+		apply(&options)
+	}
 	router := gin.New()
-	router.Use(gin.Recovery())
+	router.HandleMethodNotAllowed = true
+	router.RedirectTrailingSlash = false
+	router.Use(requestMetadata, gin.CustomRecoveryWithWriter(io.Discard, func(c *gin.Context, _ any) {
+		c.Abort()
+		respond(c, status.InternalError, nil)
+	}))
 	_ = router.SetTrustedProxies(nil)
-
+	router.NoRoute(func(c *gin.Context) { respond(c, status.NotFound, nil) })
+	router.NoMethod(func(c *gin.Context) { respond(c, status.MethodNotAllowed, nil) })
+	web.Register(router)
+	registerConsultations(router, options)
 	router.GET("/health/live", func(c *gin.Context) {
-		c.JSON(http.StatusOK, gin.H{"status": "ok"})
+		respond(c, status.OK, nil)
 	})
 	router.GET("/health/ready", func(c *gin.Context) {
-		ctx, cancel := context.WithTimeout(c.Request.Context(), 2*time.Second)
+		ctx, cancel := context.WithTimeout(c.Request.Context(), healthTimeout)
 		defer cancel()
 
-		checks := []func(context.Context) error{deps.MySQL, deps.Redis, deps.Postgres}
-		var healthy [3]bool
+		var mysql, redis, postgres bool
+		probe := func(check func(context.Context) error) bool { return check != nil && check(ctx) == nil }
 		var group sync.WaitGroup
-		for i, check := range checks {
-			group.Go(func() {
-				healthy[i] = check != nil && check(ctx) == nil
-			})
-		}
+		group.Go(func() { mysql = probe(deps.MySQL) })
+		group.Go(func() { redis = probe(deps.Redis) })
+		group.Go(func() { postgres = probe(deps.Postgres) })
 		group.Wait()
 
-		status, code := "ok", http.StatusOK
-		if !healthy[0] || !healthy[1] {
-			status, code = "unavailable", http.StatusServiceUnavailable
-		} else if !healthy[2] {
-			status = "degraded"
+		code := status.OK
+		if !mysql || !redis {
+			code = status.Unavailable
+		} else if !postgres {
+			code = status.Degraded
 		}
-		c.JSON(code, gin.H{
-			"status":       status,
-			"dependencies": gin.H{"mysql": healthy[0], "redis": healthy[1], "postgres": healthy[2]},
-		})
+		respond(c, code, gin.H{"dependencies": gin.H{"mysql": mysql, "redis": redis, "postgres": postgres}})
 	})
 
 	return router

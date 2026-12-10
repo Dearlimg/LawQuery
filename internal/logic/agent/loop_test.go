@@ -6,6 +6,8 @@ import (
 	"reflect"
 	"testing"
 	"time"
+
+	"LawQuery/internal/status"
 )
 
 type modelFunc func(context.Context, Request) (Response, error)
@@ -93,7 +95,7 @@ func TestRunStopsOnDeadlineOrBudget(t *testing.T) {
 	for _, test := range []struct {
 		name   string
 		tokens int
-		stop   string
+		stop   status.Code
 	}{
 		{"budget", 1, "token_budget"},
 		{"timeout", 512, "timeout"},

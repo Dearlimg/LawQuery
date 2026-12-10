@@ -44,7 +44,7 @@ jobs:
           docker compose run --rm --no-deps migrate
           curl -fsS --retry 15 --retry-all-errors --retry-delay 2 http://127.0.0.1:8080/health/live
           for attempt in {1..20}; do
-            if curl -fsS http://127.0.0.1:8080/health/ready | jq -e '.status == "ok"' >/dev/null; then
+            if curl -fsS http://127.0.0.1:8080/health/ready | jq -e '.code == "ok"' >/dev/null; then
               exit 0
             fi
             sleep 2

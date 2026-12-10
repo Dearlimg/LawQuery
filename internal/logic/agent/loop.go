@@ -11,10 +11,21 @@ import (
 	"strings"
 	"time"
 
+	"LawQuery/internal/status"
 	"github.com/santhosh-tekuri/jsonschema/v6"
 )
 
-const maxToolPayload = 16 << 10
+const (
+	maxToolPayload      = 16 << 10
+	maxToolCallID       = 256
+	maxToolName         = 64
+	maxTerminalAttempts = 2
+
+	EventStart  = "start"
+	EventModel  = "model"
+	EventTool   = "tool"
+	EventFinish = "finish"
+)
 
 type registeredTool struct {
 	Tool
@@ -83,16 +94,17 @@ func (r *Runner) Run(
 	ctx, cancel := context.WithTimeout(ctx, r.limits.Timeout)
 	defer cancel()
 	started := time.Now()
-	observe(Event{Kind: "start"})
+	observe(Event{Kind: EventStart, Code: status.OK})
 	defer func() {
-		observe(Event{Kind: "finish", Code: result.StopReason, Duration: time.Since(started), Tokens: result.Tokens})
+		observe(Event{Kind: EventFinish, Code: result.StopReason, Duration: time.Since(started), Tokens: result.Tokens})
 	}()
 
 	var system []Message
-	if len(history) > 0 && len(history[0]) == 1 && history[0][0].Role == "system" {
+	if len(history) > 0 && len(history[0]) == 1 && history[0][0].Role == RoleSystem {
 		system, history = history[0], history[1:]
 	}
 	exchange := []Message{current}
+	var terminalAttempts int
 	for result.ModelCalls < r.limits.ModelCalls {
 		if ctx.Err() != nil {
 			result.StopReason = contextStop(ctx)
@@ -100,7 +112,7 @@ func (r *Runner) Run(
 		}
 		request, reservation, kept := r.request(system, history, exchange, r.limits.Tokens-result.Tokens)
 		if reservation > r.limits.Tokens-result.Tokens {
-			result.StopReason = "token_budget"
+			result.StopReason = status.TokenBudget
 			return result
 		}
 		history = history[kept:]
@@ -114,31 +126,31 @@ func (r *Runner) Run(
 		}
 		overBudget := used > r.limits.Tokens-result.Tokens
 		result.Tokens += min(used, math.MaxInt-result.Tokens)
-		code := "ok"
+		code := status.OK
 		switch {
 		case ctx.Err() != nil:
 			code = contextStop(ctx)
 		case err != nil:
-			code = "model_error"
+			code = status.ModelError
 		case overBudget:
-			code = "token_budget"
+			code = status.TokenBudget
 		}
-		observe(Event{Kind: "model", Code: code, Duration: time.Since(started), Tokens: used})
-		if code != "ok" {
+		observe(Event{Kind: EventModel, Code: code, Duration: time.Since(started), Tokens: used})
+		if code != status.OK {
 			result.StopReason = code
 			return result
 		}
 
 		calls := response.Message.ToolCalls
-		if len(calls) == 0 || (response.FinishReason != "" && response.FinishReason != "tool_calls") || !validCalls(calls) {
-			result.StopReason = "invalid_model_output"
+		if len(calls) == 0 || (response.FinishReason != "" && response.FinishReason != FinishTools) || !validCalls(calls) {
+			result.StopReason = status.InvalidModelOutput
 			return result
 		}
 		if len(calls) > r.limits.ToolCalls-result.ToolCalls {
-			result.StopReason = "tool_budget"
+			result.StopReason = status.ToolBudget
 			return result
 		}
-		response.Message.Role = "assistant"
+		response.Message.Role = RoleAssistant
 		exchange = append(exchange, response.Message)
 		batchError := r.batchError(calls)
 
@@ -150,35 +162,42 @@ func (r *Runner) Run(
 			result.ToolCalls++
 			started := time.Now()
 			var payload json.RawMessage
-			var code string
+			var code status.Code
 			var terminal bool
 			if batchError != "" {
 				payload, code, terminal = toolError(batchError)
 			} else {
+				if r.tools[call.Function.Name].Terminal {
+					terminalAttempts++
+				}
 				payload, code, terminal = r.execute(ctx, call)
 			}
-			observe(Event{Kind: "tool", CallID: call.ID, Tool: call.Function.Name, Code: code, Duration: time.Since(started)})
+			observe(Event{Kind: EventTool, CallID: call.ID, Tool: call.Function.Name, Code: code, Duration: time.Since(started)})
 			if ctx.Err() != nil {
 				result.StopReason = contextStop(ctx)
 				return result
 			}
 			if terminal {
-				result.StopReason, result.Answer = "completed", payload
+				result.StopReason, result.Answer = status.Completed, payload
 				return result
 			}
-			exchange = append(exchange, Message{Role: "tool", ToolCallID: call.ID, Content: string(payload)})
+			if terminalAttempts >= maxTerminalAttempts {
+				result.StopReason = status.TerminalRejected
+				return result
+			}
+			exchange = append(exchange, Message{Role: RoleTool, ToolCallID: call.ID, Content: string(payload)})
 		}
 	}
 
-	result.StopReason = "model_budget"
+	result.StopReason = status.ModelBudget
 	return result
 }
 
 func validCalls(calls []Call) bool {
 	ids := make(map[string]struct{}, len(calls))
 	for _, call := range calls {
-		if _, exists := ids[call.ID]; call.ID == "" || len(call.ID) > 256 ||
-			call.Type != "function" || len(call.Function.Name) > 64 || exists {
+		if _, exists := ids[call.ID]; call.ID == "" || len(call.ID) > maxToolCallID ||
+			call.Type != FunctionType || len(call.Function.Name) > maxToolName || exists {
 			return false
 		}
 		ids[call.ID] = struct{}{}
@@ -186,50 +205,55 @@ func validCalls(calls []Call) bool {
 	return true
 }
 
-func contextStop(ctx context.Context) string {
+func contextStop(ctx context.Context) status.Code {
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		return "timeout"
+		return status.Timeout
 	}
-	return "user_cancelled"
+	return status.UserCancelled
 }
 
-func (r *Runner) batchError(calls []Call) string {
+func (r *Runner) batchError(calls []Call) status.Code {
 	if len(calls) == 1 {
 		return ""
 	}
 	for _, call := range calls {
 		if r.tools[call.Function.Name].Terminal {
-			return "terminal_must_be_alone"
+			return status.TerminalMustBeAlone
 		}
 	}
 	return ""
 }
 
-func (r *Runner) execute(ctx context.Context, call Call) (json.RawMessage, string, bool) {
+func (r *Runner) execute(ctx context.Context, call Call) (json.RawMessage, status.Code, bool) {
 	tool, ok := r.tools[call.Function.Name]
 	if !ok {
-		return toolError("unknown_tool")
+		return toolError(status.UnknownTool)
 	}
 	args := call.Function.Arguments
 	if len(args) > maxToolPayload {
-		return toolError("invalid_arguments")
+		return toolError(status.InvalidArguments)
 	}
 	decoder := json.NewDecoder(strings.NewReader(args))
 	decoder.UseNumber()
 	var object map[string]any
 	if err := decoder.Decode(&object); err != nil || object == nil {
-		return toolError("invalid_arguments")
+		return toolError(status.InvalidArguments)
 	}
 	if decoder.Decode(new(any)) != io.EOF || tool.schema.Validate(object) != nil {
-		return toolError("invalid_arguments")
+		return toolError(status.InvalidArguments)
 	}
 	result, err := tool.Run(ctx, json.RawMessage(args))
-	if err != nil || len(result) > maxToolPayload || !json.Valid(result) {
-		return toolError("tool_failed")
+	var rejected Rejection
+	if errors.As(err, &rejected) {
+		return toolError(rejected.Code)
 	}
-	return result, "ok", tool.Terminal
+	if err != nil || len(result) > maxToolPayload || !json.Valid(result) {
+		return toolError(status.ToolFailed)
+	}
+	return result, status.OK, tool.Terminal
 }
 
-func toolError(code string) (json.RawMessage, string, bool) {
-	return json.RawMessage(`{"error":"` + code + `"}`), code, false
+func toolError(code status.Code) (json.RawMessage, status.Code, bool) {
+	payload, _ := json.Marshal(map[string]status.Code{"error": code})
+	return payload, code, false
 }

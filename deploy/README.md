@@ -27,7 +27,7 @@ flock -w 30 "$HOME/.lawquery-deploy.lock" \
 kubectl -n lawquery port-forward svc/lawquery 8080:8080
 ```
 
-另开终端执行 `curl -fsS http://127.0.0.1:8080/health/ready`，首次发布应看到 `status: ok` 和三项依赖都为 `true`。配置修改后重建 Pod 以加载环境变量。
+另开终端执行 `curl -fsS http://127.0.0.1:8080/health/ready`，首次发布应看到 `code: ok` 和 `data.dependencies` 下三项依赖都为 `true`。如果入口代理终止 HTTPS，将 `SESSION_COOKIE_SECURE` 设为 `true`。配置修改后重建 Pod 以加载环境变量。
 
 ## 失败处理与回滚
 

@@ -10,7 +10,14 @@ import (
 
 	"LawQuery/internal/config"
 	"LawQuery/internal/logic/agent"
+	"LawQuery/internal/status"
 	"LawQuery/pkg/deepseek"
+)
+
+const (
+	smokeEntropyBytes = 8
+	smokeMaxOutput    = 256
+	smokeRoundTrips   = 2
 )
 
 func smokeModel(ctx context.Context) error {
@@ -19,11 +26,11 @@ func smokeModel(ctx context.Context) error {
 		return err
 	}
 	client := deepseek.New(cfg.URL, cfg.APIKey, cfg.Model, cfg.Timeout)
-	var seed [8]byte
+	var seed [smokeEntropyBytes]byte
 	rand.Read(seed[:])
 	code := hex.EncodeToString(seed[:])
 	limits := agent.DefaultLimits()
-	limits.Timeout, limits.MaxOutput = cfg.Timeout, 256
+	limits.Timeout, limits.MaxOutput = cfg.Timeout, smokeMaxOutput
 
 	returnedCode := false
 	tools := []agent.Tool{
@@ -59,10 +66,10 @@ func smokeModel(ctx context.Context) error {
 		return err
 	}
 	result := runner.Run(ctx, agent.Message{
-		Role:    "user",
+		Role:    agent.RoleUser,
 		Content: "Call read_fixture with no arguments first. Then call submit_answer alone with the exact returned code. Use tools only.",
 	}, nil, nil)
-	if result.StopReason != "completed" || result.ModelCalls < 2 || result.ToolCalls < 2 {
+	if result.StopReason != status.Completed || result.ModelCalls < smokeRoundTrips || result.ToolCalls < smokeRoundTrips {
 		return fmt.Errorf("model tool round trip failed: %s (model calls %d, tool calls %d)",
 			result.StopReason, result.ModelCalls, result.ToolCalls)
 	}

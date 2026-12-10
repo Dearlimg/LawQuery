@@ -1,0 +1,551 @@
+'use strict';
+
+const paths = {
+  conversation: '/api/v1/conversations/current',
+  consultations: '/api/v1/consultations',
+  cancel: '/api/v1/consultations/cancel',
+};
+
+const routes = { agent: 'agent', source: 'source_lookup' };
+const idempotencyKey = 'Idempotency-Key';
+const entropyWords = 4;
+const hexadecimalRadix = 16;
+const hexDigitsPerWord = 8;
+const compositionKeyCode = 229;
+const inputLimits = { message: 2000, statute: 150, article: 48 };
+const accepted = 202;
+const svgNamespace = 'http://www.w3.org/2000/svg';
+
+const codes = {
+  ok: 'ok',
+  badRequest: 'bad_request',
+  tooLarge: 'payload_too_large',
+  notFound: 'not_found',
+  keyConflict: 'idempotency_conflict',
+  rateLimited: 'rate_limited',
+  cancelled: 'cancelled',
+  userCancelled: 'user_cancelled',
+};
+
+const modes = {
+  [routes.agent]: {
+    label: '咨询助手', heading: '你想咨询什么？', icon: 'mark',
+    description: '咨询中国大陆的劳动争议或民事合同问题，逐条核对法律依据。',
+    action: '发送', hint: 'Enter 发送 · Shift + Enter 换行',
+  },
+  [routes.source]: {
+    label: '法条原文', heading: '查找法条原文', icon: 'book',
+    description: '按法规名称和条文编号检索。查询历史版本时，可填写适用日期。',
+    action: '查询原文', hint: '适用日期可选',
+  },
+};
+
+const examples = {
+  labor: '公司拖欠工资，我可以怎么处理？',
+  contract: '对方签了合同却未履约，我该怎么办？',
+};
+
+const issueLabels = new Map(Object.entries({
+  answered: '解答',
+  source_lookup: '法条原文',
+  needs_clarification: '需要补充信息',
+  out_of_scope: '超出咨询范围',
+  insufficient_evidence: '依据不足',
+  needs_review: '需要进一步核对',
+  retrieval_only: '已找到参考资料',
+  service_unavailable: '服务暂不可用',
+  [codes.cancelled]: '已停止',
+}));
+
+const errorMessages = new Map(Object.entries({
+  [codes.badRequest]: '请检查输入内容后重新提交。',
+  [codes.tooLarge]: '输入太长，请缩短后重新提交。',
+  forbidden: '请求未获允许，请刷新页面后重试。',
+  [codes.notFound]: '匿名会话已过期，请重新连接。',
+  run_in_progress: '当前会话还有一条请求在处理，请稍后重试。',
+  [codes.keyConflict]: '本次请求发生冲突，请重试。',
+  [codes.rateLimited]: '请求次数已达上限，请稍后重试。',
+  model_unavailable: '模型暂不可用，可以使用法条原文查询。',
+  corpus_unavailable: '证据库暂不可用，请稍后重试。',
+  consultation_timeout: '本次请求超时，请重试。',
+}));
+
+const byId = (id) => document.getElementById(id);
+const sidebar = byId('navigation');
+const workspace = byId('workspace');
+const openNav = byId('open-navigation');
+const closeNav = byId('close-navigation');
+const overlay = byId('navigation-overlay');
+const mobile = window.matchMedia('(max-width: 48rem)');
+const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+const modeButtons = document.querySelectorAll('[data-mode]');
+const form = byId('composer');
+const message = byId('message');
+const statute = byId('statute');
+const article = byId('article');
+const applicableDate = byId('applicable-date');
+const send = byId('send');
+const stop = byId('stop-run');
+const stage = byId('stage');
+const conversation = byId('conversation');
+const history = byId('history-list');
+const clearButton = byId('clear-conversation');
+const clearDialog = byId('clear-dialog');
+const privacyDialog = byId('privacy-dialog');
+
+let mode = routes.agent;
+let ready = false;
+let syncing = false;
+let drawerOpen = false;
+let turns = [];
+let active = null;
+
+function element(tag, className, content) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (content !== undefined) node.textContent = content;
+  return node;
+}
+
+function icon(name) {
+  const image = document.createElementNS(svgNamespace, 'svg');
+  image.classList.add('icon');
+  image.setAttribute('aria-hidden', 'true');
+  const use = document.createElementNS(svgNamespace, 'use');
+  use.setAttribute('href', `#icon-${name}`);
+  image.append(use);
+  return image;
+}
+
+function announce(text) {
+  byId('announcer').textContent = text;
+}
+
+function showNotice(text = '', reconnect = false) {
+  byId('notice-text').textContent = text;
+  byId('notice').hidden = !text;
+  byId('reload-session').hidden = !reconnect;
+}
+
+function focusInput() {
+  (mode === routes.source ? statute : message).focus({ preventScroll: true });
+}
+
+function setDrawer(open, restoreFocus = false) {
+  drawerOpen = mobile.matches && open;
+  sidebar.classList.toggle('is-open', drawerOpen);
+  sidebar.inert = mobile.matches && !drawerOpen;
+  workspace.inert = drawerOpen;
+  overlay.hidden = !drawerOpen;
+  openNav.setAttribute('aria-expanded', String(drawerOpen));
+  if (drawerOpen) closeNav.focus();
+  if (!drawerOpen && restoreFocus && mobile.matches) openNav.focus();
+}
+
+function setMode(nextMode, focus = false) {
+  mode = nextMode;
+  const current = modes[mode];
+  const source = mode === routes.source;
+  for (const button of modeButtons) {
+    button.setAttribute('aria-pressed', String(button.dataset.mode === mode));
+  }
+  byId('workspace-mode').textContent = current.label;
+  byId('welcome-title').textContent = current.heading;
+  byId('welcome-description').textContent = current.description;
+  byId('welcome-icon').setAttribute('href', `#icon-${current.icon}`);
+  byId('examples').hidden = source;
+  byId('agent-fields').hidden = source;
+  byId('source-fields').hidden = !source;
+  byId('send-label').textContent = current.action;
+  byId('compose-hint').textContent = current.hint;
+  message.disabled = source;
+  for (const field of [statute, article, applicableDate]) field.disabled = !source;
+  syncControls();
+  if (focus) {
+    setDrawer(false);
+    focusInput();
+  }
+}
+
+function readInput() {
+  if (mode === routes.agent) return { message: message.value.trim() };
+  const input = {
+    mode: routes.source,
+    statute_name: statute.value.trim(),
+    article: article.value.trim(),
+  };
+  if (applicableDate.value) input.applicable_date = applicableDate.value;
+  return input;
+}
+
+function displayInput(input) {
+  if (input.mode !== routes.source) return input.message;
+  const label = `查原文 · ${input.statute_name} ${input.article}`;
+  return input.applicable_date ? `${label} · ${input.applicable_date}` : label;
+}
+
+function syncControls() {
+  const input = readInput();
+  const filled = mode === routes.source ? input.statute_name && input.article : input.message;
+  send.hidden = Boolean(active);
+  send.disabled = !filled || !ready || syncing;
+  stop.hidden = !active;
+  stop.disabled = Boolean(active?.cancelling);
+  byId('stop-label').textContent = active?.cancelling ? '正在停止' : '停止';
+  clearButton.disabled = !ready || syncing || Boolean(active) || turns.length === 0;
+  for (const turn of turns) {
+    if (turn.retryButton) turn.retryButton.disabled = !ready || syncing || Boolean(active);
+  }
+}
+
+function syncField(field) {
+  const limit = inputLimits[field.id];
+  if (!limit) return;
+  const exceeded = Array.from(field.value.trim()).length > limit;
+  field.setCustomValidity(exceeded ? `请将输入缩短到 ${limit} 字以内。` : '');
+}
+
+function renderVisibility() {
+  const empty = turns.length === 0;
+  conversation.hidden = empty;
+  byId('welcome').hidden = !empty;
+  byId('empty-history').hidden = !empty;
+}
+
+function scrollLatest() {
+  stage.scrollTo({ top: stage.scrollHeight, behavior: reducedMotion.matches ? 'instant' : 'smooth' });
+}
+
+function addTurn(text, newTurn = false) {
+  const turn = { text };
+  const node = element('article', newTurn ? 'turn turn-new' : 'turn');
+  node.tabIndex = -1;
+  node.append(element('p', 'user-message', text));
+
+  const response = element('div', 'response');
+  const avatar = element('div', 'brand-mark response-avatar');
+  avatar.append(icon('mark'));
+  turn.content = element('div', 'response-content');
+  response.append(avatar, turn.content);
+  node.append(response);
+  conversation.append(node);
+
+  const historyButton = element('button', 'history-button', text);
+  historyButton.type = 'button';
+  historyButton.title = text;
+  historyButton.addEventListener('click', () => {
+    setDrawer(false);
+    node.focus({ preventScroll: true });
+    node.scrollIntoView({ block: 'start', behavior: reducedMotion.matches ? 'instant' : 'smooth' });
+  });
+  const historyItem = element('li');
+  historyItem.append(historyButton);
+  history.prepend(historyItem);
+
+  turns.push(turn);
+  renderVisibility();
+  return turn;
+}
+
+function renderHeader(turn, statusText = '', loading = false) {
+  const header = element('h2', 'response-header');
+  header.append(element('span', '', 'LawQuery'));
+  if (statusText) {
+    const state = element('span', 'response-state');
+    if (loading) state.append(element('span', 'loading-orb'));
+    state.append(document.createTextNode(statusText));
+    header.append(state);
+  }
+  turn.retryButton = null;
+  turn.content.replaceChildren(header);
+}
+
+function validSourceURL(value) {
+  try {
+    const url = new URL(value);
+    const webProtocol = url.protocol === 'https:' || url.protocol === 'http:';
+    if (webProtocol && !url.username && !url.password) return url.href;
+  } catch {
+    // The source can still be read when the publisher URL is unavailable.
+  }
+  return '';
+}
+
+function citationCard(citation, number) {
+  const card = element('details', 'citation');
+  const summary = element('summary');
+  const title = [citation.title, citation.article].filter(Boolean).join(' · ');
+  const chevron = icon('chevron');
+  chevron.classList.add('citation-chevron');
+  summary.append(element('span', 'citation-index', number), element('span', 'citation-title', title || '引用原文'), chevron);
+  card.append(summary);
+
+  const body = element('div', 'citation-body');
+  if (citation.excerpt) body.append(element('blockquote', '', citation.excerpt));
+  if (citation.version_id) body.append(element('p', '', `版本 ${citation.version_id}`));
+  const url = validSourceURL(citation.source_url);
+  if (url) {
+    const link = element('a', 'citation-link', '打开原始出处');
+    link.href = url;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    link.append(icon('external'));
+    body.append(link);
+  }
+  card.append(body);
+  return { card, summary, number };
+}
+
+function renderIssue(issue, cards) {
+  const item = element('div', 'issue');
+  if (issue.status) item.append(element('h3', 'issue-title', issueLabels.get(issue.status) || '处理结果'));
+  if (issue.text) item.append(element('p', 'issue-text', issue.text));
+  const refs = element('div', 'inline-citations');
+  for (const id of new Set(issue.citation_ids || [])) {
+    const reference = cards.get(id);
+    if (!reference) continue;
+    const jump = element('button', 'citation-jump', reference.number);
+    jump.type = 'button';
+    jump.setAttribute('aria-label', `查看引用 ${reference.number}`);
+    jump.addEventListener('click', () => {
+      reference.card.open = true;
+      reference.summary.focus({ preventScroll: true });
+      reference.card.scrollIntoView({ block: 'nearest', behavior: reducedMotion.matches ? 'instant' : 'smooth' });
+    });
+    refs.append(jump);
+  }
+  if (refs.childElementCount) item.append(refs);
+  return item;
+}
+
+function isCancelled(result) {
+  return result.status === codes.cancelled || result.stop_reason === codes.userCancelled;
+}
+
+function renderResult(turn, result) {
+  renderHeader(turn, result.route === routes.source ? '法条原文' : '');
+  const stopped = isCancelled(result);
+  if (stopped) turn.content.append(element('p', 'response-text', '已停止本次请求。'));
+
+  const cards = new Map();
+  for (const citation of result.citations || []) {
+    if (citation.id && !cards.has(citation.id)) cards.set(citation.id, citationCard(citation, cards.size + 1));
+  }
+  for (const issue of result.issues || []) {
+    if (stopped && issue.status === codes.cancelled) continue;
+    turn.content.append(renderIssue(issue, cards));
+  }
+
+  if (cards.size) {
+    const citations = element('div', 'citations');
+    citations.append(element('h3', '', '引用依据'));
+    for (const { card } of cards.values()) citations.append(card);
+    if (result.verified_on) citations.append(element('small', '', `资料核验日期 ${result.verified_on}`));
+    turn.content.append(citations);
+  }
+  if (!stopped && turn.content.childElementCount === 1) {
+    turn.content.append(element('p', 'response-text', issueLabels.get(result.status) || '本次请求未返回可显示的结果。'));
+  }
+}
+
+async function api(path, method = 'GET', input, key) {
+  const headers = { Accept: 'application/json' };
+  if (key) headers[idempotencyKey] = key;
+  if (input) headers['Content-Type'] = 'application/json';
+  const response = await fetch(path, {
+    method, headers, credentials: 'same-origin', cache: 'no-store',
+    body: input ? JSON.stringify(input) : undefined,
+  });
+  const envelope = await response.json();
+  if (typeof envelope?.code !== 'string') throw new Error('Unexpected API response');
+  return { code: envelope.code, data: envelope.data, status: response.status };
+}
+
+function createKey() {
+  const entropy = crypto.getRandomValues(new Uint32Array(entropyWords));
+  return Array.from(entropy, (word) => word.toString(hexadecimalRadix).padStart(hexDigitsPerWord, '0')).join('');
+}
+
+function resultAvailable(value) {
+  return typeof value?.run_id === 'string' && value.run_id.length > 0;
+}
+
+function restoreConversation(data) {
+  turns = [];
+  conversation.replaceChildren();
+  history.replaceChildren();
+  for (const stored of data.turns) {
+    if (typeof stored.message !== 'string' || !resultAvailable(stored.result)) continue;
+    renderResult(addTurn(stored.message), stored.result);
+  }
+  renderVisibility();
+  if (turns.length) scrollLatest();
+}
+
+async function syncSession(method = 'GET') {
+  if (syncing) return false;
+  const clearing = method === 'DELETE';
+  syncing = true;
+  syncControls();
+  showNotice(clearing ? '正在清空当前会话…' : '正在连接匿名会话…');
+  try {
+    const { code, data } = await api(paths.conversation, method);
+    if (code !== codes.ok || !Array.isArray(data?.turns)) throw new Error(errorMessages.get(code));
+    restoreConversation(data);
+    ready = true;
+    showNotice();
+    if (clearing) {
+      setMode(routes.agent);
+      message.value = '';
+      statute.value = '';
+      article.value = '';
+      applicableDate.value = '';
+      for (const field of [message, statute, article]) syncField(field);
+      setDrawer(false);
+      focusInput();
+      announce('已清空会话。');
+    }
+    return true;
+  } catch (error) {
+    if (!clearing) ready = false;
+    const fallback = clearing ? '暂时无法清空会话，请重试。' : '暂时无法连接匿名会话，请重试。';
+    showNotice(error.message === errorMessages.get(codes.rateLimited) ? error.message : fallback, !clearing);
+    return false;
+  } finally {
+    syncing = false;
+    syncControls();
+  }
+}
+
+function appendRetry(request, { replay = false, reconnect = false } = {}) {
+  const button = element('button', 'secondary-button retry-button', '重试');
+  button.type = 'button';
+  button.setAttribute('aria-label', '重试这条请求');
+  button.prepend(icon('repeat'));
+  button.addEventListener('click', async () => {
+    if (!ready || active || syncing) return;
+    if (reconnect && !await syncSession()) return;
+    await submit(request.input, replay ? request.key : createKey(), replay && !reconnect ? request.turn : null);
+  });
+  request.turn.retryButton = button;
+  request.turn.content.append(button);
+}
+
+async function submit(input, key = createKey(), previousTurn = null) {
+  if (active || syncing || !ready) return;
+  const turn = previousTurn || addTurn(displayInput(input), true);
+  const action = input.mode === routes.source ? '正在查找原文' : '正在查找依据';
+  const request = { input, key, turn, action, cancelling: false };
+  active = request;
+  renderHeader(turn, action, true);
+  announce(`${action}。`);
+  showNotice();
+  syncControls();
+  scrollLatest();
+
+  try {
+    const { code, data } = await api(paths.consultations, 'POST', input, key);
+    if (resultAvailable(data)) {
+      renderResult(turn, data);
+      if (code !== codes.ok || isCancelled(data)) appendRetry(request);
+      announce(isCancelled(data) ? '已停止本次请求。' : '本次结果已返回。');
+      return;
+    }
+
+    renderHeader(turn);
+    const feedback = errorMessages.get(code) || '暂时无法获取结果，请重试。';
+    turn.content.append(element('p', 'response-text', feedback));
+    if (code !== codes.badRequest && code !== codes.tooLarge) {
+      appendRetry(request, { replay: code !== codes.keyConflict, reconnect: code === codes.notFound });
+    }
+    announce(feedback);
+  } catch {
+    const feedback = '连接中断，暂时无法确认结果。请重试这条请求。';
+    renderHeader(turn);
+    turn.content.append(element('p', 'response-text', feedback));
+    appendRetry(request, { replay: true });
+    announce(feedback);
+  } finally {
+    active = null;
+    syncControls();
+  }
+}
+
+async function cancel() {
+  if (!active || active.cancelling) return;
+  const request = active;
+  const restoreFocus = document.activeElement === stop;
+  request.cancelling = true;
+  renderHeader(request.turn, '正在停止', true);
+  syncControls();
+  if (restoreFocus) focusInput();
+  try {
+    const response = await api(paths.cancel, 'POST', undefined, request.key);
+    if (response.status === accepted || resultAvailable(response.data)) return;
+  } catch {
+    // The consultation request still owns its terminal result.
+  }
+  if (active !== request) return;
+  request.cancelling = false;
+  renderHeader(request.turn, request.action, true);
+  showNotice('暂时无法停止，可再次点击停止。');
+  syncControls();
+}
+
+for (const button of modeButtons) {
+  button.addEventListener('click', () => setMode(button.dataset.mode, true));
+}
+for (const button of document.querySelectorAll('[data-example]')) {
+  button.addEventListener('click', () => {
+    message.value = examples[button.dataset.example];
+    syncField(message);
+    syncControls();
+    focusInput();
+  });
+}
+for (const field of [message, statute, article, applicableDate]) {
+  field.addEventListener('input', () => {
+    syncField(field);
+    syncControls();
+  });
+}
+
+message.addEventListener('keydown', (event) => {
+  if (event.key !== 'Enter' || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey ||
+      event.isComposing || event.keyCode === compositionKeyCode) return;
+  event.preventDefault();
+  if (!send.disabled && !send.hidden) form.requestSubmit();
+});
+
+form.addEventListener('submit', (event) => {
+  event.preventDefault();
+  if (send.disabled || send.hidden) return;
+  const input = readInput();
+  if (input.mode !== routes.source) message.value = '';
+  if (document.activeElement === send) focusInput();
+  void submit(input);
+});
+
+stop.addEventListener('click', cancel);
+byId('reload-session').addEventListener('click', () => void syncSession());
+clearButton.addEventListener('click', () => {
+  clearDialog.returnValue = '';
+  clearDialog.showModal();
+});
+clearDialog.addEventListener('close', () => {
+  if (clearDialog.returnValue === 'confirm') void syncSession('DELETE');
+});
+for (const button of document.querySelectorAll('[data-open-privacy]')) {
+  button.addEventListener('click', () => privacyDialog.showModal());
+}
+
+openNav.addEventListener('click', () => setDrawer(true));
+closeNav.addEventListener('click', () => setDrawer(false, true));
+overlay.addEventListener('click', () => setDrawer(false, true));
+mobile.addEventListener('change', () => setDrawer(false));
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && drawerOpen && !privacyDialog.open && !clearDialog.open) setDrawer(false, true);
+});
+
+setDrawer(false);
+void syncSession();

@@ -13,9 +13,24 @@ import (
 
 	"LawQuery/internal/config"
 	"LawQuery/internal/controller"
+	"LawQuery/internal/dao/corpus"
+	"LawQuery/internal/logic/agent"
+	"LawQuery/internal/logic/consultation"
 	"LawQuery/migrations"
+	"LawQuery/pkg/deepseek"
 	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/redis/go-redis/v9"
+)
+
+const (
+	databaseMaxConnections  = 10
+	databaseIdleConnections = 5
+	redisDialTimeout        = 2 * time.Second
+	readHeaderTimeout       = 5 * time.Second
+	readTimeout             = 10 * time.Second
+	responseGrace           = 7 * time.Second
+	idleTimeout             = time.Minute
+	shutdownTimeout         = 15 * time.Second
 )
 
 func main() {
@@ -34,6 +49,18 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	limits, err := config.LoadAgentLimits()
+	if err != nil {
+		return err
+	}
+	var model agent.Model
+	provider, err := config.LoadDeepSeek()
+	switch {
+	case err == nil:
+		model = deepseek.New(provider.URL, provider.APIKey, provider.Model, provider.Timeout)
+	case !errors.Is(err, config.ErrModelKeyMissing):
+		return err
+	}
 	mysql, err := sql.Open("mysql", cfg.MySQLDSN(false))
 	if err != nil {
 		return config.DatabaseError("configure MySQL", err)
@@ -46,24 +73,25 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	defer postgres.Close()
 
 	for _, db := range []*sql.DB{mysql, postgres} {
-		db.SetMaxOpenConns(10)
-		db.SetMaxIdleConns(5)
+		db.SetMaxOpenConns(databaseMaxConnections)
+		db.SetMaxIdleConns(databaseIdleConnections)
 		db.SetConnMaxLifetime(time.Hour)
 	}
 	cache := redis.NewClient(&redis.Options{
 		Addr: cfg.RedisAddr, Password: cfg.RedisPassword, DB: cfg.RedisDB,
-		ContextTimeoutEnabled: true, DialTimeout: 2 * time.Second,
+		ContextTimeoutEnabled: true, DialTimeout: redisDialTimeout,
 	})
 	defer cache.Close()
 
+	service := consultation.New(model, corpus.New(mysql), limits, logger)
 	router := controller.New(controller.Dependencies{
 		MySQL:    migrations.Check(mysql),
 		Redis:    func(ctx context.Context) error { return cache.Ping(ctx).Err() },
 		Postgres: migrations.Check(postgres),
-	})
+	}, controller.WithConsultations(service), controller.WithSecureCookie(cfg.SecureCookie))
 	server := &http.Server{
-		Addr: ":" + cfg.ServerPort, Handler: router, ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout: 10 * time.Second, WriteTimeout: 25 * time.Second, IdleTimeout: time.Minute,
+		Addr: ":" + cfg.ServerPort, Handler: router, ReadHeaderTimeout: readHeaderTimeout,
+		ReadTimeout: readTimeout, WriteTimeout: limits.Timeout + responseGrace, IdleTimeout: idleTimeout,
 	}
 
 	stopped := make(chan error, 1)
@@ -76,7 +104,7 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	case err := <-stopped:
 		return err
 	case <-ctx.Done():
-		shutdown, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		shutdown, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 		defer cancel()
 		if err := server.Shutdown(shutdown); err != nil {
 			_ = server.Close()

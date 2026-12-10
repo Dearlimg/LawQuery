@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"LawQuery/internal/logic/agent"
 	"github.com/go-sql-driver/mysql"
 )
 
@@ -19,6 +20,7 @@ type Config struct {
 	RedisAddr     string
 	RedisPassword string
 	RedisDB       int
+	SecureCookie  bool
 }
 
 type Database struct {
@@ -65,6 +67,10 @@ func Load() (Config, error) {
 	if err != nil || cfg.RedisDB < 0 {
 		return Config{}, errors.New("REDIS_DB must be a non-negative integer")
 	}
+	cfg.SecureCookie, err = strconv.ParseBool(value("SESSION_COOKIE_SECURE", "false"))
+	if err != nil {
+		return Config{}, errors.New("SESSION_COOKIE_SECURE must be a boolean")
+	}
 	return cfg, nil
 }
 
@@ -92,15 +98,15 @@ func LoadDeepSeek() (DeepSeek, error) {
 		Model:  value("DEEPSEEK_MODEL", "deepseek-flash"),
 	}
 	if cfg.APIKey == "" {
-		return DeepSeek{}, errors.New("DEEPSEEK_API_KEY is required for model verification")
+		return DeepSeek{}, ErrModelKeyMissing
 	}
 	endpoint, err := url.Parse(cfg.URL)
 	if err != nil || endpoint.Scheme != "https" || endpoint.Hostname() == "" || endpoint.User != nil {
 		return DeepSeek{}, errors.New("DEEPSEEK_URL must be an HTTPS endpoint without credentials")
 	}
-	cfg.Timeout, err = time.ParseDuration(value("DEEPSEEK_TIMEOUT", "18s"))
-	if err != nil || cfg.Timeout <= 0 {
-		return DeepSeek{}, errors.New("DEEPSEEK_TIMEOUT must be a positive duration")
+	cfg.Timeout, err = loadModelTimeout(agent.DefaultLimits().Timeout)
+	if err != nil {
+		return DeepSeek{}, err
 	}
 	return cfg, nil
 }

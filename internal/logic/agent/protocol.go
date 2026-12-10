@@ -4,6 +4,23 @@ import (
 	"context"
 	"encoding/json"
 	"time"
+
+	"LawQuery/internal/status"
+)
+
+const (
+	RoleSystem    = "system"
+	RoleUser      = "user"
+	RoleAssistant = "assistant"
+	RoleTool      = "tool"
+	FunctionType  = "function"
+	FinishTools   = "tool_calls"
+
+	defaultTimeout    = 18 * time.Second
+	defaultModelCalls = 5
+	defaultToolCalls  = 8
+	defaultTokens     = 32000
+	defaultMaxOutput  = 1024
 )
 
 type Definition struct {
@@ -17,6 +34,13 @@ type Tool struct {
 	Run        func(context.Context, json.RawMessage) (json.RawMessage, error)
 	Terminal   bool
 }
+
+// Rejection carries a safe error code that can be sent back to the model.
+type Rejection struct {
+	Code status.Code
+}
+
+func (r Rejection) Error() string { return string(r.Code) }
 
 type Function struct {
 	Name      string `json:"name"`
@@ -62,12 +86,13 @@ type Limits struct {
 
 func DefaultLimits() Limits {
 	return Limits{
-		Timeout: 18 * time.Second, ModelCalls: 5, ToolCalls: 8, Tokens: 32000, MaxOutput: 1024,
+		Timeout: defaultTimeout, ModelCalls: defaultModelCalls, ToolCalls: defaultToolCalls,
+		Tokens: defaultTokens, MaxOutput: defaultMaxOutput,
 	}
 }
 
 type Result struct {
-	StopReason string
+	StopReason status.Code
 	Answer     json.RawMessage
 	ModelCalls int
 	ToolCalls  int
@@ -78,7 +103,7 @@ type Event struct {
 	Kind     string
 	CallID   string
 	Tool     string
-	Code     string
+	Code     status.Code
 	Duration time.Duration
 	Tokens   int
 }

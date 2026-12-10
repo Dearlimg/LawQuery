@@ -1,6 +1,6 @@
 # LawQuery
 
-LawQuery 面向中国大陆劳动争议和民事合同纠纷。当前 M1 服务提供存活和就绪探针，模型工具循环通过 CLI 验证。咨询、取消、会话和引用见 [OpenAPI 草案](api/openapi.yaml)。
+LawQuery 面向中国大陆劳动争议和民事合同纠纷。Go 单体嵌入原生 HTML、CSS 和 JavaScript。打开首页即可开始匿名咨询、查询已审核的法条原文、停止生成或重新开始对话。接口见 [OpenAPI](api/openapi.yaml)。
 
 ## 本地启动
 
@@ -14,7 +14,11 @@ go test ./...
 go vet ./...
 ```
 
-MySQL 8.4、PostgreSQL 17 + pgvector 就绪后，Compose 先运行 `lawqueryctl migrate up`，然后启动 Web。迁移可重跑，MySQL 与 PostgreSQL 独立记录版本。就绪接口对 MySQL 和 Redis 故障返回 `503`，仅 PostgreSQL 故障时返回 `200` 和 `degraded`。停止本地服务用 `docker compose down`，数据保存在命名卷。
+服务启动后访问 `http://127.0.0.1:8080/`。MySQL 8.4、PostgreSQL 17 + pgvector 就绪后，Compose 先运行 `lawqueryctl migrate up`，再启动 Web。迁移可重跑，两库独立记录版本。停止本地服务用 `docker compose down`，数据保存在命名卷。
+
+问答从 `DEEPSEEK_API_KEY` 读取凭证，并在已审核的 MySQL 快照上执行关键词检索、原文读取与引用校验。查原文直接访问 MySQL。迁移只创建表，查询结果取决于已发布的语料。匿名会话暂存在当前进程，空闲过期或重启后会清空。配置预算见 [.env.example](.env.example)。
+
+JSON API 统一返回 `code`、`message`、`data` 和 `request_id`。就绪探针对 MySQL 或 Redis 故障返回 HTTP `503`，仅 PostgreSQL 故障返回 HTTP `200` 和 `degraded`。
 
 将 `DEEPSEEK_API_KEY` 注入当前进程，即可运行模型验证。
 
