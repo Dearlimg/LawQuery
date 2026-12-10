@@ -1,0 +1,40 @@
+# 离线构建用的 Dockerfile —— 配合预编译二进制，零网络依赖。
+#
+# 为什么需要它：natvps 宿主机的 docker 拉不到外网基础镜像
+# （DNS 被污染，golang:1.26-alpine / alpine:3.23 实测超时，
+# daemon.json 的 mirrors 也不可靠），标准多阶段构建在这个环境里跑不通。
+# 而 alpine:3.20 与宿主机的 ca 证书都已在本地，可以完全离线产出镜像。
+#
+# 与 Dockerfile 的关系：
+#   Dockerfile          = 有外网时的标准做法（多阶段构建与运行分离，可复现）
+#   Dockerfile.prebuilt = 无外网时的等效替代（二进制由部署脚本在宿主机编译产出）
+# 两者产出的运行镜像内容一致，只是"编译发生在哪里"不同。
+#
+# 使用前提（由 deploy-lawquery-remote.sh 准备构建上下文）：
+#   bin/lawquery, bin/lawqueryctl —— CGO_ENABLED=0 的 linux/amd64 静态二进制
+#   build-ca-certificates.crt     —— 从宿主机 /etc/ssl/certs/ca-certificates.crt 拷入
+#
+# 注意：不装 tzdata。已核实 LawQuery 源码不依赖时区（无 LoadLocation / tzdata 引用），
+# DeepSeek 出站走 https 才需要 CA 证书，直接拷宿主机的，不走 apk（apk 源同样不可达）。
+
+FROM alpine:3.20
+
+# 只拷 CA 证书，不 apk add：apk 源在这个网络环境下不可达
+COPY build-ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+
+COPY bin/lawquery /usr/local/bin/lawquery
+COPY bin/lawqueryctl /usr/local/bin/lawqueryctl
+
+# 必须显式 chmod：宿主机 go build 产出 0755，但保险起见统一校准执行位，
+# 避免任何来源的二进制（如从 Windows 交叉编译后传入）缺执行位导致启动失败。
+RUN chmod 0755 /usr/local/bin/lawquery /usr/local/bin/lawqueryctl
+
+ENV GIN_MODE=release
+
+# 与 Deployment 的 runAsUser 对齐。alpine 默认没有 uid 10001 的条目，
+# 但 Linux 内核只需要数字 uid 就能运行，K8s 的 runAsNonRoot 也接受数字。
+USER 10001:10001
+
+EXPOSE 8080
+
+ENTRYPOINT ["/usr/local/bin/lawquery"]
