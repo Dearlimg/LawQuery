@@ -2,7 +2,7 @@ apiVersion: v1
 kind: ConfigMap
 metadata:
   name: lawquery-config
-  namespace: lawquery
+  namespace: apps
 data:
   GIN_MODE: release
   SERVER_PORT: "8080"

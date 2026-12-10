@@ -2,7 +2,7 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
   name: lawquery-deployer
-  namespace: lawquery
+  namespace: apps
 rules:
   - apiGroups: [""]
     resources: ["services", "configmaps"]
@@ -24,7 +24,7 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
   name: lawquery-deployer
-  namespace: lawquery
+  namespace: apps
 subjects:
   - kind: User
     name: lawquery-deployer

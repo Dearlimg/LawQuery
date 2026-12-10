@@ -9,7 +9,7 @@ fi
 
 root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 manifests="$root/k8s"
-namespace=lawquery
+namespace=apps
 
 render() {
   sed "s|image: lawquery-image$|image: $image|"

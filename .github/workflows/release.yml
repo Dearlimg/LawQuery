@@ -1,0 +1,75 @@
+name: Release to k3s
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: lawquery-k3s
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/master'
+    uses: ./.github/workflows/ci.yml
+
+  deploy:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: k3s
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Build the release image
+        run: |
+          docker build --platform linux/amd64 \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --tag "127.0.0.1:30500/lawquery:$GITHUB_SHA" .
+      - name: Publish to the cluster registry and deploy by digest
+        env:
+          DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
+          DEPLOY_PORT: ${{ vars.DEPLOY_PORT }}
+          DEPLOY_USER: ${{ vars.DEPLOY_USER }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          [[ "$DEPLOY_HOST" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ ]]
+          [[ "$DEPLOY_USER" =~ ^[a-z_][a-z0-9_-]*$ ]]
+          [[ "$DEPLOY_PORT" =~ ^[0-9]{1,5}$ ]]
+          [[ -n "$DEPLOY_SSH_KEY" && -n "$DEPLOY_KNOWN_HOSTS" ]]
+          umask 077
+          ssh_dir="$(mktemp -d)"
+          target="$DEPLOY_USER@$DEPLOY_HOST"
+          opts=(-o BatchMode=yes -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes
+            -o UserKnownHostsFile="$ssh_dir/known_hosts" -o ConnectTimeout=15
+            -i "$ssh_dir/key" -p "$DEPLOY_PORT" -S "$ssh_dir/control")
+          cleanup() {
+            ssh "${opts[@]}" -O exit -- "$target" >/dev/null 2>&1 || true
+            rm -f "$ssh_dir/key" "$ssh_dir/known_hosts" "$ssh_dir/control"
+            rmdir "$ssh_dir"
+          }
+          trap cleanup EXIT
+          printf '%s\n' "$DEPLOY_SSH_KEY" > "$ssh_dir/key"
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$ssh_dir/known_hosts"
+
+          ssh "${opts[@]}" -fNTM -o ExitOnForwardFailure=yes -L 127.0.0.1:30500:127.0.0.1:30500 -- "$target"
+          curl -fsS --max-time 10 http://127.0.0.1:30500/v2/ >/dev/null
+          docker push "127.0.0.1:30500/lawquery:$GITHUB_SHA"
+          digest="$(curl -fsSI --max-time 10 \
+            -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json' \
+            "http://127.0.0.1:30500/v2/lawquery/manifests/$GITHUB_SHA" |
+            awk 'tolower($1) == "docker-content-digest:" { sub(/\r$/, "", $2); print $2 }')"
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          image="registry.local:30500/lawquery@$digest"
+
+          tar -czf - deploy/deploy.sh deploy/k8s/{kustomization,configmap,deployment,service,migrate-job}.yaml |
+            ssh "${opts[@]}" -- "$target" \
+              "set -eu; work=\$(mktemp -d); trap 'rm -rf -- \"\$work\"' EXIT; tar -xzf - -C \"\$work\"; cd \"\$work\"; flock -w 30 \"\$HOME/.lawquery-deploy.lock\" bash deploy/deploy.sh '$image'"

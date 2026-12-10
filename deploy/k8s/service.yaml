@@ -2,9 +2,11 @@ apiVersion: v1
 kind: Service
 metadata:
   name: lawquery
-  namespace: lawquery
+  namespace: apps
 spec:
-  type: ClusterIP
+  # NodePort 30444：经 aliyun 入口层 SSH 隧道(18044)对外暴露 8000
+  # （2026-12-10 起 8000 由 yulin 切换为 lawquery，yulin 集群资源保留但让出入口）
+  type: NodePort
   selector:
     app.kubernetes.io/name: lawquery
     app.kubernetes.io/component: api
@@ -12,3 +14,4 @@ spec:
     - name: http
       port: 8080
       targetPort: http
+      nodePort: 30444

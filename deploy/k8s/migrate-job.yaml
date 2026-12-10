@@ -2,7 +2,7 @@ apiVersion: batch/v1
 kind: Job
 metadata:
   generateName: lawquery-migrate-
-  namespace: lawquery
+  namespace: apps
 spec:
   activeDeadlineSeconds: 180
   ttlSecondsAfterFinished: 3600

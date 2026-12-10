@@ -12,7 +12,7 @@ LawQuery 是面向中国大陆劳动争议和民事合同纠纷的毕业设计�
 ## 开发约定
 
 - 直接在 `master` 开发并提交。沿用 `feat: 中文摘要`、`fix: 中文摘要`、`chore: 中文摘要`、`docs: 中文摘要`。有必要时在提交正文补充动机和影响。
-- Go 改动运行 `gofmt`、`go test ./...` 和 `go vet ./...`。OpenAPI 或发布改动按对应入口校验。推送 `master` 到 Gitea 自动触发部署（`.gitea/workflows/deploy.yaml`），GitHub 侧 CI 仅作质量门禁。
+- Go 改动运行 `gofmt`、`go test ./...` 和 `go vet ./...`。OpenAPI 或发布改动按对应入口校验。推送 `master` 到 GitHub 由 CI（`.github/workflows/ci.yml`）质量门禁；发布在 GitHub Actions 手动触发 `release.yml`（Environment `k3s`），经 SSH 隧道推镜像进集群 registry 后按 digest 部署。
 - 配置由环境变量注入。仓库只保存示例值，真实数据库凭证、API Key、SSH 私钥和 kubeconfig 放在本地忽略文件或部署环境 Secret 中。bad case 使用合成或脱敏数据。
 - 新增 JSON 接口走统一响应函数，应用码在 `internal/status` 集中定义。将有业务含义的阈值和时限提取为命名常量或启动配置。
 
