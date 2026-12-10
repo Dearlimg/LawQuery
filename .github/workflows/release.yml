@@ -21,19 +21,14 @@ jobs:
 
   deploy:
     needs: verify
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
+    runs-on: [self-hosted, deploy-aliyun]
+    timeout-minutes: 25
     environment: k3s
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: Build the release image
-        run: |
-          docker build --platform linux/amd64 \
-            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
-            --tag "127.0.0.1:30500/lawquery:$GITHUB_SHA" .
-      - name: Publish to the cluster registry and deploy by digest
+      - name: Transfer source and deploy on the cluster host
         env:
           DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
           DEPLOY_PORT: ${{ vars.DEPLOY_PORT }}
@@ -60,16 +55,14 @@ jobs:
           printf '%s\n' "$DEPLOY_SSH_KEY" > "$ssh_dir/key"
           printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$ssh_dir/known_hosts"
 
-          ssh "${opts[@]}" -fNTM -o ExitOnForwardFailure=yes -L 127.0.0.1:30500:127.0.0.1:30500 -- "$target"
-          curl -fsS --max-time 10 http://127.0.0.1:30500/v2/ >/dev/null
-          docker push "127.0.0.1:30500/lawquery:$GITHUB_SHA"
-          digest="$(curl -fsSI --max-time 10 \
-            -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json' \
-            "http://127.0.0.1:30500/v2/lawquery/manifests/$GITHUB_SHA" |
-            awk 'tolower($1) == "docker-content-digest:" { sub(/\r$/, "", $2); print $2 }')"
-          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
-          image="registry.local:30500/lawquery@$digest"
-
-          tar -czf - deploy/deploy.sh deploy/k8s/{kustomization,configmap,deployment,service,migrate-job}.yaml |
+          # GitHub 托管 runner（海外）无法直连国内 NAT VPS 入站端口（实测 12-10）：
+          # deploy job 改跑 aliyun 自托管 runner，由它（国内方向）连 natvps。
+          # 镜像构建在 natvps 宿主机完成（外网拉基础镜像不可用，走 Dockerfile.prebuilt），
+          # runner 只负责传源码 + 触发部署脚本。
+          tar -czf - -C "$GITHUB_WORKSPACE" --exclude=.git \
+            deploy cmd internal pkg migrations go.mod go.sum |
             ssh "${opts[@]}" -- "$target" \
-              "set -eu; work=\$(mktemp -d); trap 'rm -rf -- \"\$work\"' EXIT; tar -xzf - -C \"\$work\"; cd \"\$work\"; flock -w 30 \"\$HOME/.lawquery-deploy.lock\" bash deploy/deploy.sh '$image'"
+              "set -eu; rm -rf /root/workspace/lawquery-src; mkdir -p /root/workspace/lawquery-src; tar -xzf - -C /root/workspace/lawquery-src"
+
+          ssh "${opts[@]}" -- "$target" \
+            "COMMIT_SHA='$GITHUB_SHA' bash /root/deploy-lawquery-remote.sh /root/workspace/lawquery-src"

@@ -20,7 +20,7 @@
 
 ## 发布与访问
 
-CI 在 GitHub Actions（`.github/workflows/ci.yml`，质量门禁）；CD 在 `release.yml`（workflow_dispatch 手动触发，先跑 CI 门禁）：GitHub runner 多阶段构建镜像 → SSH 隧道推入集群 registry → 按 digest SSH 部署（迁移 Job 前置 + rollout status）。以下手动发布命令需要在 natvps 上执行，才能共用发布锁。
+CI 在 GitHub Actions（`.github/workflows/ci.yml`，质量门禁，GitHub 托管 runner）；CD 在 `release.yml`（workflow_dispatch 手动触发，先跑 CI 门禁）。**deploy job 跑在 aliyun 自托管 runner（标签 `deploy-aliyun`）**：GitHub 托管 runner 在海外，实测无法直连国内 NAT VPS 入站端口（2026-12-10），故由 aliyun runner 把源码 tar 到 natvps 并触发 `/root/deploy-lawquery-remote.sh`（vet/test → 宿主机编译 → Dockerfile.prebuilt 离线镜像 → push registry → DB 备份 → deploy.sh 按 digest）。runner 以 `gha` 用户经 systemd 服务 `gha-runner-lawquery` 常驻 /opt/actions-runner。以下手动发布命令需要在 natvps 上执行，才能共用发布锁。
 
 ```sh
 flock -w 30 "$HOME/.lawquery-deploy.lock" \
