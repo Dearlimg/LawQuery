@@ -12,7 +12,7 @@ LawQuery 是面向中国大陆劳动争议和民事合同纠纷的毕业设计�
 ## 开发约定
 
 - 直接在 `master` 开发并提交。沿用 `feat: 中文摘要`、`fix: 中文摘要`、`chore: 中文摘要`、`docs: 中文摘要`。有必要时在提交正文补充动机和影响。
-- Go 改动运行 `gofmt`、`go test ./...` 和 `go vet ./...`。OpenAPI 或发布改动按对应入口校验。推送 `master` 触发 CI，k3s 发布通过手动流程触发。
+- Go 改动运行 `gofmt`、`go test ./...` 和 `go vet ./...`。OpenAPI 或发布改动按对应入口校验。推送 `master` 到 Gitea 自动触发部署（`.gitea/workflows/deploy.yaml`），GitHub 侧 CI 仅作质量门禁。
 - 配置由环境变量注入。仓库只保存示例值，真实数据库凭证、API Key、SSH 私钥和 kubeconfig 放在本地忽略文件或部署环境 Secret 中。bad case 使用合成或脱敏数据。
 - 新增 JSON 接口走统一响应函数，应用码在 `internal/status` 集中定义。将有业务含义的阈值和时限提取为命名常量或启动配置。
 
@@ -30,7 +30,7 @@ LawQuery 是面向中国大陆劳动争议和民事合同纠纷的毕业设计�
 | 模型等待超过本轮时限，或旧上下文超过输入预算 | 超时返回 `timeout`。裁剪以历史轮次为单位，保留系统消息和当前轮。 | `TestRunStopsOnDeadlineOrBudget`、`TestTrimsWholeHistoryTurns` |
 | MySQL 或 Redis 不可用，或只有 PostgreSQL 不可用 | 前者就绪探针返回 `503 unavailable`。后者返回 `200 degraded`。响应只包含依赖状态。 | `TestHealth` |
 | k3s 迁移 Job 未完成或失败 | 发布脚本退出，应用 Service 和 Deployment 更新步骤不执行。排查对应数据库的迁移版本与 Job 日志。 | 检查 [deploy/deploy.sh](deploy/deploy.sh) 的 Job 等待与失败分支，M1 已用替身模拟 |
-| 部署机直连 GHCR 超时 | 发布使用集群现有镜像仓库。M1 只读检查确认 SSH 隧道访问仓库 `/v2/` 返回 `200`。 | [发布配置](.github/workflows/release.yml) |
+| 部署机直连 GHCR 超时；宿主机 docker 拉外网基础镜像超时（alpine:3.23 实测失败，mirrors 不可靠） | 发布使用集群镜像仓库 `registry.local:30500`（双节点可达，实测 push 拿到 digest）；镜像构建改用 `deploy/Dockerfile.prebuilt`（FROM 本地 alpine:3.20，二进制由宿主机编译，零网络依赖）。 | [deploy-lawquery-remote.sh](deploy/README.md)、[Dockerfile.prebuilt](deploy/Dockerfile.prebuilt) |
 
 ## 待实测
 
