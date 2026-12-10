@@ -1,6 +1,7 @@
 package corpus
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -16,7 +17,7 @@ import (
 )
 
 const (
-	parserVersion    = "lawquery-jsonl-v1"
+	parserVersion    = "lawquery-jsonl-v2"
 	maxReviewerRunes = 128
 )
 
@@ -41,7 +42,7 @@ type ImportOptions struct {
 
 type passageForIndex struct {
 	vector.Entry
-	Excerpt string
+	IndexText string
 }
 
 type releaseManifest struct {
@@ -84,7 +85,7 @@ func (p *Publisher) Import(ctx context.Context, input io.Reader, options ImportO
 	if errors.Is(err, vector.ErrUnsealed) {
 		entries := make([]vector.Entry, 0, len(passages))
 		for _, part := range passages {
-			values, err := embedder.Embed(ctx, part.Excerpt, embedding.Document)
+			values, err := embedder.Embed(ctx, part.IndexText, embedding.Document)
 			if err != nil {
 				return report, fmt.Errorf("嵌入失败，快照 %d 可用原命令续跑: %w", release, err)
 			}
@@ -165,6 +166,17 @@ FROM document_versions WHERE source_document_id = ? AND official_version_key = ?
 		return fmt.Errorf("读取来源版本: %w", err)
 	}
 	digest := contentHash(doc.Body)
+	var withdrawn bool
+	if err := tx.QueryRowContext(ctx, `
+SELECT EXISTS (
+ SELECT 1 FROM document_versions
+ WHERE source_document_id = ? AND official_version_key = ? AND body_sha256 = ? AND withdrawn_at IS NOT NULL
+)`, source, doc.Version, digest[:]).Scan(&withdrawn); err != nil {
+		return fmt.Errorf("核对原文撤回状态: %w", err)
+	}
+	if withdrawn {
+		return errors.New("同一官方版本的原文已撤回")
+	}
 	version, err := insertID(ctx, tx, `
 INSERT INTO document_versions
 (source_document_id, ingest_batch_id, official_version_key, internal_revision, title, source_url,
@@ -196,7 +208,9 @@ ON DUPLICATE KEY UPDATE source_document_id = statute_aliases.source_document_id`
 	}
 	for _, part := range doc.Passages {
 		(*nextPassage)++
-		digest := contentHash(doc.Body[part.Start:part.End])
+		excerpt := doc.Body[part.Start:part.End]
+		digest := contentHash(excerpt)
+		inputDigest := contentHash(embeddingInput(doc.Title, part.Article, doc.ValidFrom, doc.ValidTo, excerpt))
 		locator, _ := json.Marshal(struct {
 			Article string `json:"article,omitempty"`
 			Start   int    `json:"start_byte"`
@@ -208,11 +222,25 @@ INSERT INTO release_passages
  end_byte, source_locator, content_sha256, embedding_input_sha256)
 VALUES (?, ?, ?, ?, NULLIF(?, ''), ?, ?, ?, ?, ?, ?)`,
 			release, *nextPassage, source, version, part.Article, doc.Topic,
-			part.Start, part.End, string(locator), digest[:], digest[:]); err != nil {
+			part.Start, part.End, string(locator), digest[:], inputDigest[:]); err != nil {
 			return fmt.Errorf("保存原文片段: %w", err)
 		}
 	}
 	return nil
+}
+
+func embeddingInput(title, article, validFrom, validTo, excerpt string) string {
+	header := []string{title}
+	if article != "" {
+		header = append(header, "第"+article+"条")
+	}
+	if validFrom != "" {
+		header = append(header, "施行日期 "+validFrom)
+	}
+	if validTo != "" {
+		header = append(header, "失效日期 "+validTo)
+	}
+	return strings.Join(header, " · ") + "\n" + excerpt
 }
 
 func insertID(ctx context.Context, tx *sql.Tx, statement string, args ...any) (int64, error) {
@@ -228,7 +256,7 @@ func (p *Publisher) loadPassages(ctx context.Context, release int64) ([]passageF
 SELECT p.passage_id, p.document_version_id, s.document_type, s.jurisdiction_code, p.topic_key,
        COALESCE(DATE_FORMAT(v.valid_from, '%Y-%m-%d'), ''), COALESCE(DATE_FORMAT(v.valid_to, '%Y-%m-%d'), ''),
        COALESCE(DATE_FORMAT(v.published_on, '%Y-%m-%d'), ''), p.content_sha256, p.embedding_input_sha256,
-       p.start_byte, p.end_byte, `+excerptSQL+`
+       v.title, COALESCE(p.article_key, ''), p.start_byte, p.end_byte, `+excerptSQL+`
 FROM release_passages p JOIN document_versions v ON v.id = p.document_version_id
 JOIN source_documents s ON s.id = p.source_document_id
 WHERE p.release_id = ? ORDER BY p.passage_id`, release)
@@ -240,16 +268,19 @@ WHERE p.release_id = ? ORDER BY p.passage_id`, release)
 	for rows.Next() {
 		var part passageForIndex
 		var start, end int
+		var title, article string
 		var digest, inputDigest, excerpt []byte
 		if err := rows.Scan(&part.PassageID, &part.VersionID, &part.DocumentType, &part.Jurisdiction, &part.Topic,
-			&part.ValidFrom, &part.ValidTo, &part.PublishedOn, &digest, &inputDigest, &start, &end, &excerpt); err != nil {
+			&part.ValidFrom, &part.ValidTo, &part.PublishedOn, &digest, &inputDigest, &title, &article, &start, &end, &excerpt); err != nil {
 			return nil, fmt.Errorf("读取冻结片段: %w", err)
 		}
-		if !verifiedExcerpt(start, end, excerpt, digest) || !verifiedExcerpt(start, end, excerpt, inputDigest) {
+		indexText := embeddingInput(title, article, part.ValidFrom, part.ValidTo, string(excerpt))
+		indexHash := contentHash(indexText)
+		if !verifiedExcerpt(start, end, excerpt, digest) || !bytes.Equal(indexHash[:], inputDigest) {
 			return nil, errors.New("冻结片段的 UTF-8 范围或摘要无效")
 		}
 		copy(part.ContentHash[:], digest)
-		part.Excerpt = string(excerpt)
+		part.IndexText = indexText
 		passages = append(passages, part)
 	}
 	return passages, rows.Err()
@@ -308,7 +339,7 @@ func (p *Publisher) Activate(ctx context.Context, release, expected int64) error
 SELECT COALESCE(release_id, 0) FROM active_corpus_release WHERE singleton_id = 1 FOR UPDATE`).Scan(&current); err != nil {
 		return err
 	}
-	if expected != current {
+	if expected != current && release != current {
 		return fmt.Errorf("活动快照已变化，当前编号 %d，预期 %d", current, expected)
 	}
 	manifest, err := readyManifest(ctx, tx, release, releaseManifest{})

@@ -57,6 +57,8 @@ const issueLabels = new Map(Object.entries({
   [codes.cancelled]: '已停止',
 }));
 
+const referenceLabels = { case: '参考案例', faq: '官方问答' };
+
 const errorMessages = new Map(Object.entries({
   [codes.badRequest]: '请检查输入内容后重新提交。',
   [codes.tooLarge]: '输入太长，请缩短后重新提交。',
@@ -274,7 +276,7 @@ function validSourceURL(value) {
 function citationCard(citation, number) {
   const card = element('details', 'citation');
   const summary = element('summary');
-  const title = [citation.title, citation.article].filter(Boolean).join(' · ');
+  const title = [referenceLabels[citation.document_type], citation.title, citation.article].filter(Boolean).join(' · ');
   const chevron = icon('chevron');
   chevron.classList.add('citation-chevron');
   summary.append(element('span', 'citation-index', number), element('span', 'citation-title', title || '引用原文'), chevron);

@@ -40,6 +40,6 @@ func run(ctx context.Context, args []string) error {
 	case len(args) > 0 && args[0] == "corpus":
 		return corpusCommand(ctx, args[1:])
 	default:
-		return errors.New("usage: lawqueryctl migrate up | lawqueryctl model smoke | lawqueryctl corpus validate|import|publish|rollback")
+		return errors.New("usage: lawqueryctl migrate up | lawqueryctl model smoke | lawqueryctl corpus validate|import|publish|rollback|query")
 	}
 }

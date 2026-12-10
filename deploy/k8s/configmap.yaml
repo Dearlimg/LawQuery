@@ -25,3 +25,6 @@ data:
   AGENT_MAX_TOTAL_TOKENS: "32000"
   AGENT_MAX_OUTPUT_TOKENS: "1024"
   SESSION_COOKIE_SECURE: "false"
+  EMBEDDING_URL: https://dashscope.aliyuncs.com/api/v1/services/embeddings/text-embedding/text-embedding
+  EMBEDDING_MODEL: text-embedding-v4
+  EMBEDDING_TIMEOUT: 15s

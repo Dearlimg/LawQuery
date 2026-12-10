@@ -358,12 +358,13 @@ components:
       enum: [answered, needs_clarification, out_of_scope, insufficient_evidence, needs_review, source_lookup, retrieval_only, service_unavailable, cancelled]
     Citation:
       type: object
-      required: [id, title, article, version_id, source_url, excerpt, start_byte, end_byte]
+      required: [id, title, article, version_id, document_type, source_url, excerpt, start_byte, end_byte]
       properties:
         id: {type: string}
         title: {type: string}
         article: {type: string}
         version_id: {type: string}
+        document_type: {enum: [statute, case, faq]}
         source_url: {type: string, format: uri}
         excerpt: {type: string}
         start_byte: {type: integer, minimum: 0, description: Inclusive byte offset in the UTF-8 source.}

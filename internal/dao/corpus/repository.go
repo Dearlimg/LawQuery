@@ -17,6 +17,10 @@ import (
 )
 
 const (
+	DocumentStatute = "statute"
+	DocumentCase    = "case"
+	DocumentFAQ     = "faq"
+
 	nationalJurisdiction = "CN" // National rules for mainland China.
 	maxExcerptBytes      = 4096
 	maxExactCitations    = 16
@@ -36,12 +40,14 @@ var (
 )
 
 type Repository struct {
-	db *sql.DB
+	db       *sql.DB
+	semantic *semanticSearch
 }
 
 type Snapshot struct {
 	ID         string
 	VerifiedOn string
+	profile    [32]byte
 }
 
 type Query struct {
@@ -52,14 +58,15 @@ type Query struct {
 }
 
 type Citation struct {
-	ID        string `json:"id"`
-	Title     string `json:"title"`
-	Excerpt   string `json:"excerpt"`
-	SourceURL string `json:"source_url"`
-	Article   string `json:"article"`
-	VersionID string `json:"version_id"`
-	StartByte int    `json:"start_byte"`
-	EndByte   int    `json:"end_byte"`
+	ID           string `json:"id"`
+	Title        string `json:"title"`
+	Excerpt      string `json:"excerpt"`
+	SourceURL    string `json:"source_url"`
+	Article      string `json:"article"`
+	VersionID    string `json:"version_id"`
+	DocumentType string `json:"document_type"`
+	StartByte    int    `json:"start_byte"`
+	EndByte      int    `json:"end_byte"`
 }
 
 func New(db *sql.DB) *Repository {
@@ -69,13 +76,18 @@ func New(db *sql.DB) *Repository {
 // Active loads the ready release pointer once for the caller to pin for the run.
 func (r *Repository) Active(ctx context.Context) (Snapshot, error) {
 	var s Snapshot
-	err := r.db.QueryRowContext(ctx, activeSnapshotSQL).Scan(&s.ID, &s.VerifiedOn)
+	var profile []byte
+	err := r.db.QueryRowContext(ctx, activeSnapshotSQL).Scan(&s.ID, &s.VerifiedOn, &profile)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Snapshot{}, ErrNoSnapshot
 	}
 	if err != nil {
 		return Snapshot{}, fmt.Errorf("load active corpus release: %w", err)
 	}
+	if len(profile) != len(s.profile) {
+		return Snapshot{}, errors.New("invalid corpus embedding profile")
+	}
+	copy(s.profile[:], profile)
 	return s, nil
 }
 
@@ -122,6 +134,9 @@ func (r *Repository) Find(ctx context.Context, s Snapshot, q Query) ([]Citation,
 		}
 		if keyword == "" || len(keyword) > maxKeywordBytes {
 			return results, nil
+		}
+		if semantic := r.vectorFind(ctx, s, releaseID, date, keyword); len(semantic) > 0 {
+			return semantic, nil
 		}
 		statement = keywordCitationsSQL
 		args = append(args,
@@ -174,6 +189,7 @@ func (r *Repository) Find(ctx context.Context, s Snapshot, q Query) ([]Citation,
 			continue
 		}
 		citation.ID = strconv.FormatInt(passageID.Int64, 10)
+		citation.DocumentType = DocumentStatute
 		citation.Excerpt = string(excerpt)
 		results = append(results, citation)
 		if !exact && len(results) == maxKeywordCitations {

@@ -43,9 +43,9 @@ func (s *runState) tools() []agent.Tool {
 		{
 			Definition: agent.Definition{
 				Name:        searchStatutes,
-				Description: "在本轮已审核快照中按关键词查找候选法条。输入简短法条名、概念或用语，不包含个人信息。",
+				Description: "从审核快照检索法条、参考案例和官方问答。使用简短争议描述，不含个人信息。历史适用日只填写已知的用户事实。",
 				Parameters: json.RawMessage(fmt.Sprintf(
-					`{"type":"object","properties":{"query":{"type":"string","minLength":1,"maxLength":%d}},"required":["query"],"additionalProperties":false}`,
+					`{"type":"object","properties":{"query":{"type":"string","minLength":1,"maxLength":%d},"applicable_date":{"type":"string","format":"date","description":"有确切事实时给出 YYYY-MM-DD"}},"required":["query"],"additionalProperties":false}`,
 					maxSearchRunes,
 				)),
 			},
@@ -80,28 +80,33 @@ func (s *runState) tools() []agent.Tool {
 }
 
 type candidate struct {
-	ID      string `json:"id"`
-	Title   string `json:"title"`
-	Article string `json:"article"`
+	ID           string `json:"id"`
+	Title        string `json:"title"`
+	Article      string `json:"article"`
+	DocumentType string `json:"document_type"`
 }
 
 func (s *runState) search(ctx context.Context, args json.RawMessage) (json.RawMessage, error) {
-	var input struct{ Query string }
+	var input struct {
+		Query          string `json:"query"`
+		ApplicableDate string `json:"applicable_date"`
+	}
 	if err := json.Unmarshal(args, &input); err != nil {
 		return nil, agent.Rejection{Code: status.InvalidArguments}
 	}
 	keyword := strings.TrimSpace(redact(input.Query))
-	if !validText(keyword, maxSearchRunes) {
+	if !validText(keyword, maxSearchRunes) || !validDate(input.ApplicableDate) {
 		return nil, agent.Rejection{Code: status.InvalidArguments}
 	}
-	matches, exists := s.byQuery[keyword]
+	queryKey := input.ApplicableDate + "\n" + keyword
+	matches, exists := s.byQuery[queryKey]
 	if !exists && s.snapshot.ID != "" {
-		found, err := s.source.Find(ctx, s.snapshot, corpus.Query{Keyword: keyword})
+		found, err := s.source.Find(ctx, s.snapshot, corpus.Query{Keyword: keyword, ApplicableDate: input.ApplicableDate})
 		if err != nil {
 			return nil, agent.Rejection{Code: status.CorpusUnavailable}
 		}
 		matches = found[:min(len(found), maxCitations)]
-		s.byQuery[keyword] = matches
+		s.byQuery[queryKey] = matches
 	}
 
 	candidates := make([]candidate, 0, len(matches))
@@ -110,7 +115,9 @@ func (s *runState) search(ctx context.Context, args json.RawMessage) (json.RawMe
 			s.byID[source.ID] = source
 			s.order = append(s.order, source.ID)
 		}
-		candidates = append(candidates, candidate{ID: source.ID, Title: source.Title, Article: source.Article})
+		candidates = append(candidates, candidate{
+			ID: source.ID, Title: source.Title, Article: source.Article, DocumentType: source.DocumentType,
+		})
 	}
 	return json.Marshal(candidates)
 }
@@ -139,15 +146,17 @@ func (s *runState) submit(_ context.Context, args json.RawMessage) (json.RawMess
 	}
 	for index := range answer.Issues {
 		item := &answer.Issues[index]
+		hasStatute := false
 		for _, id := range item.CitationIDs {
 			if !s.read[id] {
 				return nil, agent.Rejection{Code: status.InvalidCitation}
 			}
+			hasStatute = hasStatute || s.byID[id].DocumentType == corpus.DocumentStatute
 		}
 		item.Text = redact(strings.TrimSpace(item.Text))
 		switch item.Status {
 		case status.Answered:
-			if len(item.CitationIDs) == 0 {
+			if !hasStatute {
 				return nil, agent.Rejection{Code: status.InvalidCitation}
 			}
 			if !validText(item.Text, maxIssueRunes) {

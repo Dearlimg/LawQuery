@@ -1,7 +1,7 @@
 package corpus
 
 const activeSnapshotSQL = `
-SELECT r.id, DATE_FORMAT(r.verified_through, '%Y-%m-%d')
+SELECT r.id, DATE_FORMAT(r.verified_through, '%Y-%m-%d'), r.embedding_config_sha256
 FROM active_corpus_release AS a
 JOIN corpus_releases AS r ON r.id = a.release_id
 WHERE a.singleton_id = 1 AND r.status = 'ready'`
@@ -57,8 +57,7 @@ LEFT JOIN release_passages AS p` + joinPassageSQL + ` AND p.article_key = ?
 ORDER BY p.start_byte, p.passage_id
 LIMIT ?`
 
-// shortcut: literal phrase search is for the small reviewed corpus, upgrade retrieval
-// when evaluated fixtures are available for a larger corpus or broader phrasing.
+// Literal phrase search keeps statutes discoverable when semantic retrieval is unavailable.
 const keywordCitationsSQL = eligibleStatutesSQL + `,
 candidates AS (
     SELECT e.*, COUNT(*) OVER (PARTITION BY e.source_id) AS candidate_count

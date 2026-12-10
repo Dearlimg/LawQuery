@@ -28,7 +28,7 @@ func (f *corpusFixture) Active(context.Context) (corpus.Snapshot, error) {
 func (f *corpusFixture) Find(_ context.Context, _ corpus.Snapshot, query corpus.Query) ([]corpus.Citation, error) {
 	f.searches++
 	f.query = query
-	return []corpus.Citation{{ID: "source-1", Title: "测试资料", Excerpt: "合成测试内容"}}, nil
+	return []corpus.Citation{{ID: "source-1", Title: "测试资料", Excerpt: "合成测试内容", DocumentType: corpus.DocumentStatute}}, nil
 }
 
 func TestSourceLookupDoesNotCallModel(t *testing.T) {

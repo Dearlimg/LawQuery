@@ -81,6 +81,9 @@ services:
       AGENT_MAX_OUTPUT_TOKENS: "${AGENT_MAX_OUTPUT_TOKENS:-1024}"
       SESSION_COOKIE_SECURE: "${SESSION_COOKIE_SECURE:-false}"
       EMBEDDING_API_KEY: "${EMBEDDING_API_KEY:-}"
+      EMBEDDING_URL: "${EMBEDDING_URL:-https://dashscope.aliyuncs.com/api/v1/services/embeddings/text-embedding/text-embedding}"
+      EMBEDDING_MODEL: "${EMBEDDING_MODEL:-text-embedding-v4}"
+      EMBEDDING_TIMEOUT: "${EMBEDDING_TIMEOUT:-15s}"
     ports:
       - "127.0.0.1:${SERVER_PORT:-8080}:8080"
     depends_on:

@@ -6,7 +6,7 @@ LawQuery 是面向中国大陆劳动争议和民事合同纠纷的毕业设计�
 
 - 需求与设计见 [PRD](docs/PRD/LawQuery-PRD.md)、[技术设计](docs/superpowers/specs/2026-12-09-lawquery-technical-design.md) 和 [开发排期](docs/superpowers/plans/2026-12-09-lawquery-development-schedule.md)。
 - `cmd/lawquery` 启动 HTTP 服务并嵌入 `internal/web` 的 HTML/CSS/JS。`cmd/lawqueryctl` 提供 `migrate up` 和 `model smoke`。Agent 循环在 `internal/logic/agent`，咨询编排在 `internal/logic/consultation`，DeepSeek 协议适配在 `pkg/deepseek`。
-- MySQL 保存业务数据，PostgreSQL + pgvector 预留向量索引，Redis 保留依赖探针。当前匿名会话、限流和请求重放有界地保存在单进程内。版本化 SQL 在 `migrations/`，HTTP 契约在 [api/openapi.yaml](api/openapi.yaml)。
+- MySQL 保存业务数据和审核原文，PostgreSQL + pgvector 保存按快照封存的向量索引，Redis 保留依赖探针。当前匿名会话、限流和请求重放有界地保存在单进程内。版本化 SQL 在 `migrations/`，HTTP 契约在 [api/openapi.yaml](api/openapi.yaml)。
 - 本地命令见 [README.md](README.md)，共享集群的初始化、发布和回滚见 [deploy/README.md](deploy/README.md)。
 
 ## 开发约定
@@ -26,6 +26,7 @@ LawQuery 是面向中国大陆劳动争议和民事合同纠纷的毕业设计�
 | 工具参数是数组 `[]`，或最后一次允许的模型调用返回合法终止工具 | 参数错误应按对应 ID 回填 `invalid_arguments`。合法的终止调用应能在最后一次额度内完成。 | `TestPairsToolResultsAndAcceptsFinalCall` |
 | 模型上报的 Token 用量超过剩余额度 | 循环曾继续执行终止工具。现在保留实际上报的用量并返回 `token_budget`，跳过工具执行。 | `TestActualUsageBeyondBudgetStopsBeforeTool` |
 | 终止工具提交了未查阅的引用，或在一轮中重复搜索相同关键词 | 拒绝未经查阅的引用，允许一次修正。同一轮复用相同关键词的检索结果。 | `TestAgentRejectsInventedCitationAndUsesVerifiedExcerpt` |
+| 口语提问「房东不归还押金怎么办」与法条原文措辞不一致 | 使用活动快照的 pgvector 召回，再按原文摘要、效力日期和撤回状态校验引用。案例和问答只作辅助。 | `TestM2RentalIntegration`、`TestCaseCannotAloneSupportAnswered` |
 | 复用请求键提交不同内容，或其他会话按这个键请求取消 | 分别返回 `409` 和 `404`。同一会话的有效取消返回 `202`，再次提交同键同参时重放已保存结果。 | `TestConsultationReplayAndCancellation` |
 | 模型等待超过本轮时限，或旧上下文超过输入预算 | 超时返回 `timeout`。裁剪以历史轮次为单位，保留系统消息和当前轮。 | `TestRunStopsOnDeadlineOrBudget`、`TestTrimsWholeHistoryTurns` |
 | MySQL 或 Redis 不可用，或只有 PostgreSQL 不可用 | 前者就绪探针返回 `503 unavailable`。后者返回 `200 degraded`。响应只包含依赖状态。 | `TestHealth` |
@@ -40,7 +41,7 @@ LawQuery 是面向中国大陆劳动争议和民事合同纠纷的毕业设计�
 
 ## 待实测
 
-- 注入 `EMBEDDING_API_KEY` 后验证 pgvector 向量落库与检索链路（P5 RAG 阶段联测）。
+- 注入真实 `EMBEDDING_API_KEY` 后验证租赁语料的实际召回，再用正式评测集校准阈值和耗时。
 
 ## 已实测（2026-12-10）
 

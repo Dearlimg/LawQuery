@@ -20,7 +20,7 @@ const corpusMaintenanceTimeout = 10 * time.Minute
 
 func corpusCommand(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: lawqueryctl corpus validate|import|publish|rollback")
+		return errors.New("usage: lawqueryctl corpus validate|import|publish|rollback|query")
 	}
 	ctx, cancel := context.WithTimeout(ctx, corpusMaintenanceTimeout)
 	defer cancel()
@@ -29,8 +29,10 @@ func corpusCommand(ctx context.Context, args []string) error {
 		return importCorpus(ctx, args[0], args[1:])
 	case "publish", "rollback":
 		return activateCorpus(ctx, args[0], args[1:])
+	case "query":
+		return queryCorpus(ctx, args[1:])
 	default:
-		return errors.New("usage: lawqueryctl corpus validate|import|publish|rollback")
+		return errors.New("usage: lawqueryctl corpus validate|import|publish|rollback|query")
 	}
 }
 
@@ -97,6 +99,53 @@ func activateCorpus(ctx context.Context, action string, args []string) error {
 }
 
 func withPublisher(run func(*corpus.Publisher) error) error {
+	return withCorpusDatabases(func(mysql, postgres *sql.DB) error {
+		return run(corpus.NewPublisher(mysql, postgres))
+	})
+}
+
+func queryCorpus(ctx context.Context, args []string) error {
+	flags := flag.NewFlagSet("query", flag.ContinueOnError)
+	var query corpus.Query
+	flags.StringVar(&query.StatuteName, "name", "", "official statute name or alias")
+	flags.StringVar(&query.Article, "article", "", "article number")
+	flags.StringVar(&query.Keyword, "query", "", "natural-language search")
+	flags.StringVar(&query.ApplicableDate, "on", "", "applicable date, YYYY-MM-DD")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	exact := query.StatuteName != "" && query.Article != "" && query.Keyword == ""
+	semantic := query.Keyword != "" && query.StatuteName == "" && query.Article == ""
+	if flags.NArg() != 0 || (!exact && !semantic) {
+		return errors.New("查询须提供 --name 和 --article，或单独提供 --query")
+	}
+	return withCorpusDatabases(func(mysql, postgres *sql.DB) error {
+		repository := corpus.New(mysql)
+		if semantic {
+			profile, key, timeout, err := config.LoadEmbedding()
+			if err == nil {
+				repository = corpus.NewWithSemantic(mysql, postgres, embedding.New(profile, key, timeout), profile)
+			} else if !errors.Is(err, config.ErrEmbeddingKeyMissing) {
+				return err
+			}
+		}
+		snapshot, err := repository.Active(ctx)
+		if err != nil {
+			return err
+		}
+		citations, err := repository.Find(ctx, snapshot, query)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(os.Stdout).Encode(struct {
+			ReleaseID  string            `json:"release_id"`
+			VerifiedOn string            `json:"verified_on"`
+			Citations  []corpus.Citation `json:"citations"`
+		}{ReleaseID: snapshot.ID, VerifiedOn: snapshot.VerifiedOn, Citations: citations})
+	})
+}
+
+func withCorpusDatabases(run func(mysql, postgres *sql.DB) error) error {
 	databases, err := config.LoadDatabases()
 	if err != nil {
 		return err
@@ -111,5 +160,5 @@ func withPublisher(run func(*corpus.Publisher) error) error {
 		return config.DatabaseError("configure PostgreSQL", err)
 	}
 	defer postgres.Close()
-	return run(corpus.NewPublisher(mysql, postgres))
+	return run(mysql, postgres)
 }

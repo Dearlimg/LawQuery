@@ -18,6 +18,7 @@ import (
 	"LawQuery/internal/logic/consultation"
 	"LawQuery/migrations"
 	"LawQuery/pkg/deepseek"
+	"LawQuery/pkg/embedding"
 	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/redis/go-redis/v9"
 )
@@ -83,7 +84,15 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	})
 	defer cache.Close()
 
-	service := consultation.New(model, corpus.New(mysql), limits, logger)
+	repository := corpus.New(mysql)
+	profile, apiKey, timeout, embeddingErr := config.LoadEmbedding()
+	switch {
+	case embeddingErr == nil:
+		repository = corpus.NewWithSemantic(mysql, postgres, embedding.New(profile, apiKey, timeout), profile)
+	case !errors.Is(embeddingErr, config.ErrEmbeddingKeyMissing):
+		return embeddingErr
+	}
+	service := consultation.New(model, repository, limits, logger)
 	router := controller.New(controller.Dependencies{
 		MySQL:    migrations.Check(mysql),
 		Redis:    func(ctx context.Context) error { return cache.Ping(ctx).Err() },
