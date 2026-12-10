@@ -16,7 +16,7 @@ go vet ./...
 
 服务启动后访问 `http://127.0.0.1:8080/`。MySQL 8.4、PostgreSQL 17 + pgvector 就绪后，Compose 先运行 `lawqueryctl migrate up`，再启动 Web。迁移可重跑，两库独立记录版本。停止本地服务用 `docker compose down`，数据保存在命名卷。
 
-问答从 `DEEPSEEK_API_KEY` 读取凭证，并在已审核的 MySQL 快照上执行关键词检索、原文读取与引用校验。查原文直接访问 MySQL。迁移只创建表，查询结果取决于已发布的语料。匿名会话暂存在当前进程，空闲过期或重启后会清空。配置预算见 [.env.example](.env.example)。
+问答从 `DEEPSEEK_API_KEY` 读取凭证。查原文直接访问 MySQL，查询结果取决于已发布的审核语料。迁移创建表后，可用 `lawqueryctl corpus` 导入和发布首批租赁样本。匿名会话暂存在当前进程，空闲过期或重启后会清空。 [语料与发布说明](data/corpus/README.md) · [本地配置](.env.example)
 
 JSON API 统一返回 `code`、`message`、`data` 和 `request_id`。就绪探针对 MySQL 或 Redis 故障返回 HTTP `503`，仅 PostgreSQL 故障返回 HTTP `200` 和 `degraded`。
 
