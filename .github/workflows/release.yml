@@ -1,6 +1,8 @@
 name: Release to k3s
 
 on:
+  push:
+    branches: [master]
   workflow_dispatch:
 
 permissions:
