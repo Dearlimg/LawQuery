@@ -27,9 +27,29 @@ jobs:
     timeout-minutes: 25
     environment: k3s
     steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
+      - name: Checkout source (direct with mirror fallback)
+        run: |
+          set -euo pipefail
+          repo="https://github.com/Dearlimg/LawQuery"
+          mirror="https://ghfast.top/https://github.com/Dearlimg/LawQuery"
+          # 自托管 runner 在国内，HTTPS 到 github.com 会被 GFW 间歇性 RST
+          # （GnuTLS -110）：直连与镜像交替重试；公开仓库无凭据参与。
+          rm -rf "$GITHUB_WORKSPACE"
+          for url in "$repo" "$mirror" "$repo" "$mirror"; do
+            if timeout 90 git clone --no-checkout "$url" "$GITHUB_WORKSPACE" 2>/dev/null; then
+              echo "clone ok from $url"
+              break
+            fi
+            echo "clone failed from $url"
+            rm -rf "$GITHUB_WORKSPACE"
+          done
+          test -d "$GITHUB_WORKSPACE/.git" || { echo "FATAL: all clone attempts failed"; exit 1; }
+          git -C "$GITHUB_WORKSPACE" fetch --depth=1 "$repo" "$GITHUB_SHA" 2>/dev/null \
+            || git -C "$GITHUB_WORKSPACE" fetch --depth=1 "$mirror" "$GITHUB_SHA" 2>/dev/null \
+            || true
+          git -C "$GITHUB_WORKSPACE" cat-file -e "$GITHUB_SHA^{commit}" \
+            || { echo "FATAL: trigger commit $GITHUB_SHA unavailable"; exit 1; }
+          git -C "$GITHUB_WORKSPACE" checkout --detach --force "$GITHUB_SHA"
       - name: Transfer source and deploy on the cluster host
         env:
           DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
