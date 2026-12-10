@@ -34,13 +34,16 @@ jobs:
           mirror="https://ghfast.top/https://github.com/Dearlimg/LawQuery"
           # 自托管 runner 在国内，HTTPS 到 github.com 会被 GFW 间歇性 RST
           # （GnuTLS -110）：直连与镜像交替重试；公开仓库无凭据参与。
+          # 注意：step 的 cwd 就在 workspace 里，必须先切走再删，否则 git 秒退。
+          cd "$RUNNER_TEMP"
           rm -rf "$GITHUB_WORKSPACE"
           for url in "$repo" "$mirror" "$repo" "$mirror"; do
-            if timeout 90 git clone --no-checkout "$url" "$GITHUB_WORKSPACE" 2>/dev/null; then
+            if timeout 90 git clone --no-checkout "$url" "$GITHUB_WORKSPACE" 2>"$RUNNER_TEMP/clone-err.log"; then
               echo "clone ok from $url"
               break
             fi
-            echo "clone failed from $url"
+            echo "clone failed from $url:"
+            tail -2 "$RUNNER_TEMP/clone-err.log"
             rm -rf "$GITHUB_WORKSPACE"
           done
           test -d "$GITHUB_WORKSPACE/.git" || { echo "FATAL: all clone attempts failed"; exit 1; }
