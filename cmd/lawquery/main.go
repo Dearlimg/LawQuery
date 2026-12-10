@@ -14,6 +14,7 @@ import (
 	"LawQuery/internal/config"
 	"LawQuery/internal/controller"
 	"LawQuery/internal/dao/corpus"
+	"LawQuery/internal/dao/workspace"
 	"LawQuery/internal/logic/agent"
 	"LawQuery/internal/logic/consultation"
 	"LawQuery/migrations"
@@ -83,21 +84,32 @@ func run(ctx context.Context, logger *slog.Logger) error {
 		ContextTimeoutEnabled: true, DialTimeout: redisDialTimeout,
 	})
 	defer cache.Close()
+	keyContext, stopKeyLoad := context.WithTimeout(ctx, readTimeout)
+	workspaceCache, err := workspace.NewCache(keyContext, mysql, cache)
+	stopKeyLoad()
+	if err != nil {
+		return config.DatabaseError("load workspace key after MySQL migrations", err)
+	}
 
+	usage := workspace.NewUsage(mysql)
 	repository := corpus.New(mysql)
 	profile, apiKey, timeout, embeddingErr := config.LoadEmbedding()
 	switch {
 	case embeddingErr == nil:
-		repository = corpus.NewWithSemantic(mysql, postgres, embedding.New(profile, apiKey, timeout), profile)
+		repository = corpus.NewWithSemantic(mysql, postgres, workspace.MeteredEmbedder{Usage: usage, Embedder: embedding.New(profile, apiKey, timeout)}, profile)
 	case !errors.Is(embeddingErr, config.ErrEmbeddingKeyMissing):
 		return embeddingErr
 	}
-	service := consultation.New(model, repository, limits, logger)
+	service := consultation.New(workspace.MeteredModel{Usage: usage, Model: model}, repository, limits, logger)
 	router := controller.New(controller.Dependencies{
-		MySQL:    migrations.Check(mysql),
+		MySQL:    migrations.CheckMySQL(mysql),
 		Redis:    func(ctx context.Context) error { return cache.Ping(ctx).Err() },
 		Postgres: migrations.Check(postgres),
-	}, controller.WithConsultations(service), controller.WithSecureCookie(cfg.SecureCookie))
+	},
+		controller.WithConsultations(service),
+		controller.WithSecureCookie(cfg.SecureCookie),
+		controller.WithWorkspace(mysql, cache, workspaceCache, limits.Timeout),
+	)
 	server := &http.Server{
 		Addr: ":" + cfg.ServerPort, Handler: router, ReadHeaderTimeout: readHeaderTimeout,
 		ReadTimeout: readTimeout, WriteTimeout: limits.Timeout + responseGrace, IdleTimeout: idleTimeout,

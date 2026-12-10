@@ -1,10 +1,17 @@
 // Package status defines application, consultation, and agent protocol codes.
 package status
 
+import "errors"
+
+var ErrQuotaExhausted = errors.New("quota exhausted")
+
+const QuotaExhausted Code = "quota_exhausted"
+
 type Code string
 
 const (
 	OK                  Code = "ok"
+	Created             Code = "created"
 	Degraded            Code = "degraded"
 	Unavailable         Code = "unavailable"
 	BadRequest          Code = "bad_request"

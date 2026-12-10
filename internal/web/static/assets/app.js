@@ -23,6 +23,7 @@ const codes = {
   notFound: 'not_found',
   keyConflict: 'idempotency_conflict',
   rateLimited: 'rate_limited',
+  quotaExhausted: 'quota_exhausted',
   cancelled: 'cancelled',
   userCancelled: 'user_cancelled',
 };
@@ -72,6 +73,7 @@ const errorMessages = new Map(Object.entries({
   [codes.notFound]: '匿名会话已过期，请重新连接。',
   run_in_progress: '当前会话还有一条请求在处理，请稍后重试。',
   [codes.keyConflict]: '本次请求发生冲突，请重试。',
+  [codes.quotaExhausted]: '今日模型额度已用尽。仍可查询法规条文原文。',
   [codes.rateLimited]: '请求次数已达上限，请稍后重试。',
   model_unavailable: '模型暂不可用，可以使用法条原文查询。',
   corpus_unavailable: '证据库暂不可用，请稍后重试。',
@@ -437,8 +439,100 @@ async function readConsultationStream(body, onEvent) {
   }
 }
 
+const auth = '/api/v1/auth';
+const accounts = '/api/v1/conversations';
+const accountForm = byId('account-form');
+const logout = byId('logout');
+const accountFeedback = byId('account-feedback');
+const accountHistory = byId('account-history');
+let accountMode = false;
+let accountBusy = false;
+let selectedID = '';
+
+async function accountAction(action) {
+  if (active || syncing || accountBusy) return;
+  accountBusy = true;
+  accountFeedback.textContent = '';
+  try {
+    await action();
+  } catch {
+    accountFeedback.textContent = '账户操作失败，请检查输入或重新登录。';
+  } finally {
+    accountBusy = false;
+  }
+}
+
+async function accountRequest(path, method, input) {
+  const response = await api(path, method, input);
+  if (response.code !== codes.ok) throw new Error(response.code);
+  return response.data;
+}
+
+function updateIdentity(mode) {
+  accountMode = mode === 'account';
+  accountForm.hidden = accountMode;
+  logout.hidden = !accountMode;
+  if (!accountMode) accountHistory.replaceChildren();
+}
+
+async function loadHistory(before = '') {
+  const page = await accountRequest(accounts + (before ? '?before=' + encodeURIComponent(before) : ''));
+  if (before) accountHistory.lastElementChild?.remove();
+  else accountHistory.replaceChildren();
+  function addAction(label, action) {
+    const row = element('li');
+    const button = element('button', 'history-button', label);
+    button.type = 'button';
+    button.addEventListener('click', () => void accountAction(action));
+    row.append(button);
+    accountHistory.append(row);
+  }
+  if (!before) addAction('新建咨询', async () => {
+    restoreConversation(await accountRequest(accounts, 'POST'));
+    await loadHistory();
+    setDrawer(false);
+  });
+  for (const item of page.items || []) addAction(item.title || '未命名咨询', async () => {
+    restoreConversation(await accountRequest(accounts + '/' + encodeURIComponent(item.id)));
+    setDrawer(false);
+  });
+  if (page.next_before) addAction('加载更多', () => loadHistory(page.next_before));
+}
+
+accountForm.addEventListener('submit', (event) => {
+  event.preventDefault();
+  void accountAction(async () => {
+    const action = event.submitter?.value === 'register' ? 'register' : 'login';
+    await accountRequest(auth + '/' + action, 'POST', Object.fromEntries(new FormData(accountForm)));
+    accountForm.reset();
+    restoreConversation({ turns: [] });
+    await syncSession();
+  });
+});
+logout.addEventListener('click', () => void accountAction(async () => {
+  await accountRequest(auth + '/logout', 'POST');
+  updateIdentity('visitor');
+  restoreConversation({ turns: [] });
+  await syncSession();
+}));
+
 async function api(path, method = 'GET', input, key, onEvent) {
   const headers = { Accept: onEvent ? 'text/event-stream' : 'application/json' };
+  if (method !== 'GET') {
+    const session = await api(auth + '/session');
+    if (accountMode && session.data?.mode === 'visitor') {
+      updateIdentity('visitor');
+      restoreConversation({ turns: [] });
+      ready = false;
+      showNotice('登录已过期。请重新登录，或重新连接后以访客身份继续。', true);
+      return { code: 'auth_required', status: 401 };
+    }
+    if (session.code === 'ok' && session.data?.csrf_token) {
+      headers['X-CSRF-Token'] = session.data.csrf_token;
+    } else if (session.status !== 404) {
+      return session;
+    }
+  }
   if (key) headers[idempotencyKey] = key;
   if (input) headers['Content-Type'] = 'application/json';
   const response = await fetch(path, {
@@ -463,6 +557,7 @@ function resultAvailable(value) {
 }
 
 function restoreConversation(data) {
+  selectedID = data.id || "";
   turns = [];
   conversation.replaceChildren();
   history.replaceChildren();
@@ -481,9 +576,18 @@ async function syncSession(method = 'GET') {
   syncControls();
   showNotice(clearing ? '正在清空当前会话…' : '正在连接匿名会话…');
   try {
-    const { code, data } = await api(paths.conversation, method);
+    if (!clearing) {
+      const session = await api(auth + '/session');
+      updateIdentity(session.data?.mode);
+    }
+    const deleteAccountConversation = clearing && accountMode && selectedID;
+    if (deleteAccountConversation) {
+      await accountRequest(accounts + '/' + encodeURIComponent(selectedID), 'DELETE');
+    }
+    const { code, data } = await api(paths.conversation, deleteAccountConversation ? 'GET' : method);
     if (code !== codes.ok || !Array.isArray(data?.turns)) throw new Error(errorMessages.get(code));
     restoreConversation(data);
+    if (accountMode) await loadHistory();
     ready = true;
     showNotice();
     if (clearing) {
@@ -524,7 +628,8 @@ function appendRetry(request, { replay = false, reconnect = false } = {}) {
 }
 
 async function submit(input, key = createKey(), previousTurn = null) {
-  if (active || syncing || !ready) return;
+  if (active || syncing || accountBusy || !ready) return;
+  if (accountMode && selectedID && !input.conversation_id) input = { ...input, conversation_id: selectedID };
   const turn = previousTurn || addTurn(displayInput(input), true);
   const action = input.mode === routes.source ? '正在查找原文' : '正在查找依据';
   const request = { input, key, turn, action, cancelling: false };
@@ -550,7 +655,15 @@ async function submit(input, key = createKey(), previousTurn = null) {
         if (nearLatest) scrollLatest();
       }
     });
+    if (code === 'auth_required') {
+      if (input.message) message.value = input.message;
+      return;
+    }
     if (resultAvailable(data)) {
+      if (accountMode && data.conversation_id) {
+        selectedID = data.conversation_id;
+        await loadHistory().catch(() => { accountFeedback.textContent = '暂时无法刷新账户历史。'; });
+      }
       renderResult(turn, data);
       if (code !== codes.ok || isCancelled(data)) appendRetry(request);
       announce(isCancelled(data) ? '已停止本次请求。' : '本次结果已返回。');
@@ -624,7 +737,7 @@ message.addEventListener('keydown', (event) => {
 
 form.addEventListener('submit', (event) => {
   event.preventDefault();
-  if (send.disabled || send.hidden) return;
+  if (send.disabled || send.hidden || accountBusy) return;
   const input = readInput();
   if (input.mode !== routes.source) message.value = '';
   if (document.activeElement === send) focusInput();

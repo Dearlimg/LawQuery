@@ -35,7 +35,11 @@ func New(deps Dependencies, opts ...Option) *gin.Engine {
 	router.NoRoute(func(c *gin.Context) { respond(c, status.NotFound, nil) })
 	router.NoMethod(func(c *gin.Context) { respond(c, status.MethodNotAllowed, nil) })
 	web.Register(router)
-	registerConsultations(router, options)
+	if options.workspace == nil {
+		registerConsultations(router, options)
+	} else {
+		registerWorkspace(router, options)
+	}
 	router.GET("/health/live", func(c *gin.Context) {
 		respond(c, status.OK, nil)
 	})

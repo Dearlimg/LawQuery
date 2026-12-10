@@ -19,6 +19,7 @@ const (
 )
 
 type Input struct {
+	ConversationID string `json:"conversation_id,omitempty"`
 	Mode           Route  `json:"mode,omitempty"`
 	Message        string `json:"message,omitempty"`
 	StatuteName    string `json:"statute_name,omitempty"`
@@ -34,6 +35,10 @@ func (i Input) Normalize() (Input, bool) {
 	i.StatuteName = strings.TrimSpace(i.StatuteName)
 	i.Article = strings.TrimSpace(i.Article)
 	i.ApplicableDate = strings.TrimSpace(i.ApplicableDate)
+	i.ConversationID = strings.TrimSpace(i.ConversationID)
+	if len(i.ConversationID) > 128 {
+		return i, false
+	}
 
 	switch i.Mode {
 	case RouteAgent:

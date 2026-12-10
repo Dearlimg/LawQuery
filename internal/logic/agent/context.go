@@ -30,6 +30,11 @@ func (r *Runner) request(
 	return Request{Messages: messages, Tools: r.definitions, MaxOutput: r.limits.MaxOutput}, reservation, first
 }
 
+// EstimateRequest estimates input and maximum output tokens.
+func EstimateRequest(request Request) int {
+	return estimate(request.Messages) + estimate(request.Tools) + request.MaxOutput
+}
+
 func estimate(value any) int {
 	data, _ := json.Marshal(value)
 	// Charge one token per wire byte plus framing as a conservative input reservation.

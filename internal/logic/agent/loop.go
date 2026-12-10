@@ -132,6 +132,9 @@ func (r *Runner) Run(
 			code = contextStop(ctx)
 		case err != nil:
 			code = status.ModelError
+			if errors.Is(err, status.ErrQuotaExhausted) {
+				code = status.QuotaExhausted
+			}
 		case overBudget:
 			code = status.TokenBudget
 		}

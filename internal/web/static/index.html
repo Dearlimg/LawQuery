@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#edf3ef">
+  <meta name="theme-color" content="#f2f0e9">
   <title>LawQuery · 法律咨询助手</title>
   <link rel="icon" type="image/svg+xml" href="/assets/favicon.svg">
   <link rel="stylesheet" href="/assets/app.css">
@@ -39,6 +39,17 @@
       </button>
     </div>
 
+    <section aria-label="账户">
+      <form id="account-form">
+        <label>用户名 <input name="username" autocomplete="username" required pattern="[A-Za-z0-9_]{3,80}"></label>
+        <label>密码 <input name="password" type="password" autocomplete="current-password" required></label>
+        <button type="submit" value="login">登录</button>
+        <button type="submit" value="register">注册</button>
+      </form>
+      <button type="button" id="logout" hidden>退出登录</button>
+      <p id="account-feedback" role="status"></p>
+      <ul id="account-history" aria-label="账户历史"></ul>
+    </section>
     <nav class="navigation-group" aria-label="工具">
       <h2 class="group-title">工作区</h2>
       <button type="button" class="nav-button" data-mode="agent" aria-pressed="true">
@@ -84,10 +95,10 @@
         <svg class="welcome-mark" viewBox="0 0 216 126" fill="none" aria-hidden="true">
           <defs>
             <pattern id="welcome-grid" width="14" height="14" patternUnits="userSpaceOnUse">
-              <path d="M14 0H0V14" stroke="#d6e1d9" stroke-width="1"/>
+              <path d="M14 0H0V14" stroke="#cfcabb" stroke-width="1"/>
             </pattern>
             <linearGradient id="welcome-surface" x1="73" y1="26" x2="146" y2="102" gradientUnits="userSpaceOnUse">
-              <stop stop-color="#fcfffa"/><stop offset="1" stop-color="#e4eee2"/>
+              <stop stop-color="#fffdf7"/><stop offset="1" stop-color="#eeeadb"/>
             </linearGradient>
           </defs>
           <rect x="16" y="10" width="184" height="106" rx="15" fill="url(#welcome-grid)" opacity=".72"/>
@@ -97,10 +108,11 @@
           <circle class="welcome-node" cx="42" cy="36" r="3"/>
           <circle class="welcome-node" cx="174" cy="100" r="3"/>
           <g class="welcome-emblem">
-            <rect x="72" y="27" width="72" height="72" rx="18" fill="url(#welcome-surface)" stroke="#a9c2ae"/>
+            <rect x="72" y="27" width="72" height="72" rx="18" fill="url(#welcome-surface)" stroke="#c9c4b3"/>
             <use id="welcome-icon" href="#icon-mark" x="91" y="46" width="34" height="34"/>
           </g>
         </svg>
+        <p class="eyebrow">法律检索 · 逐条核对出处</p>
         <h1 id="welcome-title">你想咨询什么？</h1>
         <p id="welcome-description">咨询中国大陆的劳动争议或民事合同问题，逐条核对法律依据。</p>
         <div id="examples" class="examples" aria-label="示例问题">

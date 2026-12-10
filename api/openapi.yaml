@@ -3,7 +3,11 @@ info:
   title: LawQuery API
   version: 0.2.0
   description: |
-    Health probes and consultation endpoints for the LawQuery service.
+    Health probes, consultation, and workspace endpoints for LawQuery.
+    Workspace routes use the lawquery_identity cookie. For writes, first
+    obtain a CSRF token from the session endpoint, use a same-origin request,
+    and send the token in X-CSRF-Token. Without workspace configuration,
+    only the legacy visitor routes are available.
     JSON responses include code, message, data, and request_id. The server
     sends the same request ID in X-Request-ID. Unknown paths return 404
     (not_found) and unsupported methods on known paths return 405
@@ -40,16 +44,18 @@ paths:
     get:
       operationId: getCurrentConversation
       description: |
-        Reads the visitor's current conversation or starts a new one when the
-        cookie is missing, unknown, or expired. Conversations live in process
-        memory. A session with no active run can expire after 30 minutes idle
-        or 2 hours total.
+        Reads the account's current conversation or initializes a visitor
+        session when needed. Workspace visitor data is stored in Redis.
+        Visitor sessions expire after 30 minutes idle or 2 hours total.
       security:
         - {}
+        - identitySession: []
         - visitorSession: []
       responses:
         '200':
           $ref: '#/components/responses/CurrentConversation'
+        '503':
+          $ref: '#/components/responses/DependencyUnavailable'
         '429':
           $ref: '#/components/responses/RateLimited'
         '500':
@@ -57,15 +63,22 @@ paths:
     delete:
       operationId: clearCurrentConversation
       description: |
-        Clears the current conversation, requests cancellation of any active
-        run, and starts a new conversation. Also starts a conversation when
-        the cookie is missing, unknown, or expired.
+        Clears the visitor conversation, requests cancellation of any active
+        run, and starts a new conversation. In workspace mode, call the
+        session endpoint afterward to obtain the new CSRF token. Account
+        conversations are deleted by ID.
       security:
+        - identitySession: []
+          csrfToken: []
         - {}
         - visitorSession: []
       responses:
         '200':
           $ref: '#/components/responses/CurrentConversation'
+        '400':
+          $ref: '#/components/responses/InvalidInput'
+        '503':
+          $ref: '#/components/responses/DependencyUnavailable'
         '403':
           $ref: '#/components/responses/Forbidden'
         '429':
@@ -77,8 +90,9 @@ paths:
       operationId: createConsultation
       description: |
         Runs an agent consultation or looks up an article in the reviewed
-        corpus. Use the visitor cookie returned by the current-conversation
-        endpoint. Repeating the same key and normalized input after a run
+        corpus. In workspace mode, use the identity session. Signed-in
+        accounts must supply an owned conversation_id. Repeating the same
+        key and normalized input after a run
         ends returns its stored outcome with a fresh request ID. For JSON
         responses the original HTTP status is replayed.
         Send Accept: text/event-stream for a streamed response. Once accepted,
@@ -86,6 +100,8 @@ paths:
         result event. Errors before admission still return HTTP JSON responses.
         A completed replay can be requested in either representation.
       security:
+        - identitySession: []
+          csrfToken: []
         - visitorSession: []
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -159,11 +175,13 @@ paths:
     post:
       operationId: cancelConsultation
       description: |
-        Use the same visitor cookie and idempotency key as the original
-        submission. If the run already ended, this returns its stored HTTP
+        Use the original identity and idempotency key. If the run already
+        ended, this returns its stored HTTP
         status and result. For an active run, 202 acknowledges the request
         while the run stops.
       security:
+        - identitySession: []
+          csrfToken: []
         - visitorSession: []
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -183,18 +201,360 @@ paths:
         '403':
           $ref: '#/components/responses/Forbidden'
         '404':
-          description: The current visitor conversation has no run for this key (not_found).
+          description: The current identity has no run for this key (not_found).
           content:
             application/json:
               schema: {$ref: '#/components/schemas/EmptyEnvelope'}
+        '429':
+          $ref: '#/components/responses/RateLimited'
         '500':
           $ref: '#/components/responses/InternalError'
         '503':
           $ref: '#/components/responses/ConsultationUnavailable'
         '504':
           $ref: '#/components/responses/ConsultationTimeout'
+  /api/v1/auth/session:
+    get:
+      operationId: getSession
+      description: Read the current session or issue a visitor session cookie.
+      security:
+        - {}
+        - identitySession: []
+      responses:
+        '200':
+          description: Request completed (ok).
+          headers:
+            Set-Cookie:
+              description: Identity cookie when a visitor session is issued.
+              schema: {type: string}
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - properties:
+                      data: {$ref: '#/components/schemas/Session'}
+        '503':
+          $ref: '#/components/responses/DependencyUnavailable'
+  /api/v1/auth/register:
+    post:
+      operationId: registerAccount
+      description: Register an account. Sign in separately with the new credentials.
+      security:
+        - identitySession: []
+          csrfToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Credentials'}
+      responses:
+        '201':
+          $ref: '#/components/responses/AccountCreated'
+        '400':
+          $ref: '#/components/responses/InvalidInput'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/DependencyUnavailable'
+  /api/v1/auth/login:
+    post:
+      operationId: loginAccount
+      description: Sign in and rotate the session cookie and CSRF token.
+      security:
+        - identitySession: []
+          csrfToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Credentials'}
+      responses:
+        '200':
+          description: Request completed (ok).
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - properties:
+                      data: {$ref: '#/components/schemas/Session'}
+        '400':
+          $ref: '#/components/responses/InvalidInput'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/DependencyUnavailable'
+  /api/v1/auth/logout:
+    post:
+      operationId: logoutAccount
+      description: Revoke the current session and issue a fresh visitor session.
+      security:
+        - identitySession: []
+          csrfToken: []
+      responses:
+        '200':
+          description: Request completed (ok).
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - properties:
+                      data: {$ref: '#/components/schemas/Session'}
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/DependencyUnavailable'
+  /api/v1/conversations:
+    get:
+      operationId: listConversations
+      description: List the signed-in account’s conversations in descending ID order.
+      security:
+        - identitySession: []
+      parameters:
+        - $ref: '#/components/parameters/Before'
+      responses:
+        '200':
+          description: Request completed (ok).
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - properties:
+                      data: {$ref: '#/components/schemas/ConversationList'}
+        '400':
+          $ref: '#/components/responses/InvalidInput'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/DependencyUnavailable'
+    post:
+      operationId: createConversation
+      description: Create a conversation for the signed-in account.
+      security:
+        - identitySession: []
+          csrfToken: []
+      responses:
+        '200':
+          description: Request completed (ok).
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - properties:
+                      data: {$ref: '#/components/schemas/Conversation'}
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/DependencyUnavailable'
+  /api/v1/conversations/{id}:
+    get:
+      operationId: getConversation
+      description: Read a conversation belonging to the signed-in account.
+      security:
+        - identitySession: []
+      parameters:
+        - $ref: '#/components/parameters/ResourceID'
+      responses:
+        '200':
+          description: Request completed (ok).
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - properties:
+                      data: {$ref: '#/components/schemas/Conversation'}
+        '404':
+          $ref: '#/components/responses/ResourceMissing'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/DependencyUnavailable'
+    delete:
+      operationId: deleteConversation
+      description: Delete a conversation belonging to the signed-in account.
+      security:
+        - identitySession: []
+          csrfToken: []
+      parameters:
+        - $ref: '#/components/parameters/ResourceID'
+      responses:
+        '200':
+          $ref: '#/components/responses/EmptyOK'
+        '404':
+          $ref: '#/components/responses/ResourceMissing'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/DependencyUnavailable'
+  /api/v1/memory-proposals:
+    post:
+      operationId: proposeMemory
+      description: Create a proposal from an owned user message. Proposals expire after ten minutes.
+      security:
+        - identitySession: []
+          csrfToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ProposalInput'}
+      responses:
+        '200':
+          description: Request completed (ok).
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - properties:
+                      data: {$ref: '#/components/schemas/MemoryItem'}
+        '400':
+          $ref: '#/components/responses/InvalidInput'
+        '404':
+          $ref: '#/components/responses/ResourceMissing'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/DependencyUnavailable'
+  /api/v1/memories:
+    get:
+      operationId: listMemories
+      description: List up to 100 confirmed memory items owned by the signed-in account.
+      security:
+        - identitySession: []
+      parameters:
+        - $ref: '#/components/parameters/ConversationFilter'
+      responses:
+        '200':
+          description: Request completed (ok).
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - properties:
+                      data: {$ref: '#/components/schemas/MemoryList'}
+        '400':
+          $ref: '#/components/responses/InvalidInput'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/DependencyUnavailable'
+    post:
+      operationId: confirmMemory
+      description: Confirm a proposal. Repeating confirmation returns the existing active item.
+      security:
+        - identitySession: []
+          csrfToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ConfirmationInput'}
+      responses:
+        '200':
+          description: Request completed (ok).
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - properties:
+                      data: {$ref: '#/components/schemas/MemoryItem'}
+        '400':
+          $ref: '#/components/responses/InvalidInput'
+        '404':
+          $ref: '#/components/responses/ResourceMissing'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/DependencyUnavailable'
+  /api/v1/memories/{id}:
+    patch:
+      operationId: patchMemory
+      description: Update memory text at the supplied revision.
+      security:
+        - identitySession: []
+          csrfToken: []
+      parameters:
+        - $ref: '#/components/parameters/ResourceID'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/MemoryUpdate'}
+      responses:
+        '200':
+          $ref: '#/components/responses/EmptyOK'
+        '400':
+          $ref: '#/components/responses/InvalidInput'
+        '404':
+          $ref: '#/components/responses/ResourceMissing'
+        '409':
+          $ref: '#/components/responses/RevisionConflict'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/DependencyUnavailable'
+    delete:
+      operationId: deleteMemory
+      description: Delete a memory at the supplied revision.
+      security:
+        - identitySession: []
+          csrfToken: []
+      parameters:
+        - $ref: '#/components/parameters/ResourceID'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/MemoryRevision'}
+      responses:
+        '200':
+          $ref: '#/components/responses/EmptyOK'
+        '400':
+          $ref: '#/components/responses/InvalidInput'
+        '404':
+          $ref: '#/components/responses/ResourceMissing'
+        '409':
+          $ref: '#/components/responses/RevisionConflict'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/DependencyUnavailable'
 components:
   parameters:
+    ResourceID:
+      name: id
+      in: path
+      required: true
+      schema: {$ref: '#/components/schemas/NumericID'}
+    Before:
+      name: before
+      in: query
+      description: Use next_before from the previous page.
+      schema: {$ref: '#/components/schemas/NumericID'}
+    ConversationFilter:
+      name: conversation_id
+      in: query
+      schema: {$ref: '#/components/schemas/NumericID'}
     IdempotencyKey:
       name: Idempotency-Key
       in: header
@@ -206,17 +566,54 @@ components:
         maxLength: 128
         pattern: '^[A-Za-z0-9][A-Za-z0-9_-]*$'
   securitySchemes:
+    identitySession:
+      type: apiKey
+      in: cookie
+      name: lawquery_identity
+    csrfToken:
+      type: apiKey
+      in: header
+      name: X-CSRF-Token
     visitorSession:
       type: apiKey
       in: cookie
       name: lawquery_visitor
   responses:
+    AccountCreated:
+      description: Account created (created).
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/EmptyEnvelope'}
+    EmptyOK:
+      description: Request completed (ok).
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/EmptyEnvelope'}
+    InvalidInput:
+      description: Invalid input (bad_request).
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/EmptyEnvelope'}
+    ResourceMissing:
+      description: Resource missing or outside the current account (not_found).
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/EmptyEnvelope'}
+    RevisionConflict:
+      description: The memory revision changed (idempotency_conflict).
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/EmptyEnvelope'}
+    DependencyUnavailable:
+      description: A required dependency is unavailable (unavailable).
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/EmptyEnvelope'}
     CurrentConversation:
       description: Current conversation (ok).
       headers:
         Set-Cookie:
-          required: true
-          description: lawquery_visitor session cookie with Path=/, HttpOnly, and SameSite=Strict. On HTTPS it also has Secure.
+          description: Session cookie when issued or rotated. Workspace sessions use lawquery_identity with HttpOnly and SameSite=Lax.
           schema: {type: string}
       content:
         application/json:
@@ -234,7 +631,7 @@ components:
         application/json:
           schema: {$ref: '#/components/schemas/ConsultationEnvelope'}
     Forbidden:
-      description: The request failed the same-origin check (forbidden).
+      description: Invalid session, credentials, account access, CSRF token, or request origin (forbidden).
       content:
         application/json:
           schema: {$ref: '#/components/schemas/EmptyEnvelope'}
@@ -257,7 +654,7 @@ components:
               - $ref: '#/components/schemas/EmptyEnvelope'
               - $ref: '#/components/schemas/ConsultationEnvelope'
     ConsultationUnavailable:
-      description: The model or reviewed corpus is unavailable (model_unavailable or corpus_unavailable).
+      description: The workspace, model, or reviewed corpus is unavailable (unavailable, model_unavailable, or corpus_unavailable).
       content:
         application/json:
           schema:
@@ -270,12 +667,83 @@ components:
         application/json:
           schema: {$ref: '#/components/schemas/ConsultationEnvelope'}
   schemas:
+    NumericID:
+      type: string
+      pattern: '^[1-9][0-9]*$'
+    Session:
+      type: object
+      required: [mode, csrf_token, expires_at]
+      properties:
+        mode: {enum: [visitor, account]}
+        csrf_token: {type: string}
+        expires_at: {type: string, format: date-time}
+    Credentials:
+      type: object
+      required: [username, password]
+      properties:
+        username: {type: string, pattern: '^[A-Za-z0-9_]{3,80}$'}
+        password:
+          type: string
+          format: password
+          description: Password must be 8 to 72 UTF-8 bytes.
+    ConversationList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            required: [id, title]
+            properties:
+              id: {$ref: '#/components/schemas/NumericID'}
+              title: {type: string}
+        next_before: {$ref: '#/components/schemas/NumericID'}
+    ProposalInput:
+      type: object
+      required: [conversation_id, message_id]
+      properties:
+        conversation_id: {$ref: '#/components/schemas/NumericID'}
+        message_id: {$ref: '#/components/schemas/NumericID'}
+    ConfirmationInput:
+      type: object
+      required: [proposal_id]
+      properties:
+        proposal_id: {type: string, pattern: '^[0-9a-fA-F]{32}$'}
+    MemoryRevision:
+      type: object
+      required: [revision]
+      properties:
+        revision: {type: integer, minimum: 1}
+    MemoryUpdate:
+      allOf:
+        - {$ref: '#/components/schemas/MemoryRevision'}
+        - type: object
+          required: [text]
+          properties:
+            text: {type: string, minLength: 1, maxLength: 1000}
+    MemoryItem:
+      type: object
+      required: [id, conversation_id, message_id, text, revision]
+      properties:
+        id: {type: string, description: Proposal token for a proposal or decimal ID for a confirmed item.}
+        conversation_id: {$ref: '#/components/schemas/NumericID'}
+        message_id: {$ref: '#/components/schemas/NumericID'}
+        text: {type: string}
+        revision: {type: integer, minimum: 0}
+    MemoryList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/MemoryItem'}
     Envelope:
       type: object
       required: [code, message, data, request_id]
       properties:
         code:
-          enum: [ok, degraded, unavailable, cancel_requested, bad_request, forbidden, not_found, method_not_allowed, idempotency_conflict, run_in_progress, payload_too_large, unsupported_media_type, rate_limited, internal_error, model_unavailable, corpus_unavailable, consultation_timeout]
+          enum: [ok, created, degraded, unavailable, cancel_requested, bad_request, forbidden, not_found, method_not_allowed, idempotency_conflict, run_in_progress, payload_too_large, unsupported_media_type, rate_limited, quota_exhausted, internal_error, model_unavailable, corpus_unavailable, consultation_timeout]
         message: {type: string}
         data: {}
         request_id: {type: string}
@@ -309,6 +777,7 @@ components:
       additionalProperties: false
       required: [message]
       properties:
+        conversation_id: {type: string, maxLength: 128}
         mode: {enum: [agent, '', null], default: agent}
         message: {type: string, minLength: 1, maxLength: 2000}
         statute_name: {$ref: '#/components/schemas/BlankInput'}
@@ -319,6 +788,7 @@ components:
       additionalProperties: false
       required: [mode, statute_name, article]
       properties:
+        conversation_id: {type: string, maxLength: 128}
         mode: {const: source_lookup}
         message: {$ref: '#/components/schemas/BlankInput'}
         statute_name: {type: string, minLength: 1, maxLength: 150}
@@ -337,13 +807,21 @@ components:
       required: [id, turns]
       properties:
         id: {type: string}
+        facts:
+          type: array
+          items:
+            type: object
+            required: [message_id, text]
+            properties:
+              message_id: {$ref: '#/components/schemas/NumericID'}
+              text: {type: string}
         turns:
           type: array
-          maxItems: 12
           items:
             type: object
             required: [message, result]
             properties:
+              message_id: {$ref: '#/components/schemas/NumericID'}
               message: {type: string}
               result: {$ref: '#/components/schemas/Consultation'}
     Consultation:
@@ -356,7 +834,7 @@ components:
         status: {$ref: '#/components/schemas/ConsultationStatus'}
         stop_reason:
           description: Present when the model loop reports a stop or the run ends by cancellation or timeout.
-          enum: [completed, timeout, user_cancelled, token_budget, tool_budget, model_budget, model_error, invalid_model_output, terminal_rejected]
+          enum: [completed, timeout, user_cancelled, token_budget, quota_exhausted, tool_budget, model_budget, model_error, invalid_model_output, terminal_rejected]
         corpus_release_id: {type: [string, 'null']}
         verified_on: {type: [string, 'null'], format: date}
         issues:

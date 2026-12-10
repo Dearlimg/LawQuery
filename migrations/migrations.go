@@ -21,15 +21,18 @@ import (
 var files embed.FS
 
 func Up(cfg config.Databases) error {
-	err := up("mysql", "mysql", cfg.MySQLDSN(true), func(db *sql.DB) (database.Driver, error) {
-		return mysqlmigrate.WithInstance(db, &mysqlmigrate.Config{DatabaseName: cfg.MySQL.Name})
-	})
-	if err != nil {
+	if err := MySQLUp(cfg); err != nil {
 		return err
 	}
 
 	return up("postgres", "pgx", cfg.PostgresURL(), func(db *sql.DB) (database.Driver, error) {
 		return pgmigrate.WithInstance(db, &pgmigrate.Config{DatabaseName: cfg.Postgres.Name})
+	})
+}
+
+func MySQLUp(cfg config.Databases) error {
+	return up("mysql", "mysql", cfg.MySQLDSN(true), func(db *sql.DB) (database.Driver, error) {
+		return mysqlmigrate.WithInstance(db, &mysqlmigrate.Config{DatabaseName: cfg.MySQL.Name})
 	})
 }
 
@@ -92,6 +95,14 @@ func safeMigrationError(operation string, err error) error {
 }
 
 func Check(db *sql.DB) func(context.Context) error {
+	return checkVersion(db, 1)
+}
+
+func CheckMySQL(db *sql.DB) func(context.Context) error {
+	return checkVersion(db, 3)
+}
+
+func checkVersion(db *sql.DB, minimum int) func(context.Context) error {
 	return func(ctx context.Context) error {
 		var version int
 		var dirty bool
@@ -99,8 +110,8 @@ func Check(db *sql.DB) func(context.Context) error {
 		if err != nil {
 			return err
 		}
-		if version < 1 || dirty {
-			return errors.New("initial migration is missing or dirty")
+		if version < minimum || dirty {
+			return errors.New("required migration is missing or dirty")
 		}
 		return nil
 	}

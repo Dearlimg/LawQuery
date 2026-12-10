@@ -1,0 +1,133 @@
+package workspace
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"errors"
+	"time"
+
+	"LawQuery/internal/logic/agent"
+	"LawQuery/internal/status"
+	"LawQuery/pkg/embedding"
+)
+
+type usageKey struct{}
+
+func WithUsageScope(ctx context.Context, subject string) context.Context {
+	return context.WithValue(ctx, usageKey{}, sha256.Sum256([]byte(subject)))
+}
+
+type Usage struct{ db *sql.DB }
+
+func NewUsage(db *sql.DB) *Usage { return &Usage{db: db} }
+
+func (u *Usage) reserve(ctx context.Context, metric string, units, personalLimit, globalLimit int) ([]byte, error) {
+	scope, ok := ctx.Value(usageKey{}).([32]byte)
+	deadline, timed := ctx.Deadline()
+	if !ok || !timed || units <= 0 {
+		return nil, errors.New("invalid usage reservation")
+	}
+	tx, err := u.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	var epoch []byte
+	var gate string
+	err = tx.QueryRowContext(ctx, "SELECT epoch, status FROM quota_control WHERE singleton_id = 1 FOR UPDATE").Scan(&epoch, &gate)
+	if err != nil {
+		return nil, err
+	}
+	if gate != "open" {
+		return nil, errors.New("model quota is closed")
+	}
+
+	// A crashed worker leaves its full reservation charged as an estimate.
+	if _, err := tx.ExecContext(ctx, `
+UPDATE model_usage
+SET status = 'estimated', charged_units = reserved_units, settled_at = UTC_TIMESTAMP(6)
+WHERE status = 'reserved' AND reservation_deadline_at <= UTC_TIMESTAMP(6)`); err != nil {
+		return nil, err
+	}
+
+	var period string
+	if err := tx.QueryRowContext(ctx, "SELECT DATE_FORMAT(UTC_DATE(), '%Y-%m-%d')").Scan(&period); err != nil {
+		return nil, err
+	}
+	var personal, global int
+	err = tx.QueryRowContext(ctx, `
+SELECT COALESCE(SUM(CASE WHEN scope_sha256 = ? THEN COALESCE(charged_units, reserved_units) ELSE 0 END), 0),
+       COALESCE(SUM(COALESCE(charged_units, reserved_units)), 0)
+FROM model_usage WHERE period_start = ? AND metric = ?`, scope[:], period, metric).Scan(&personal, &global)
+	if err != nil {
+		return nil, err
+	}
+	if units > personalLimit-personal || units > globalLimit-global {
+		return nil, status.ErrQuotaExhausted
+	}
+
+	id := runBytes(ID())
+	_, err = tx.ExecContext(ctx, `
+INSERT INTO model_usage (call_id, scope_sha256, period_start, metric, quota_epoch, reserved_units, reservation_deadline_at)
+VALUES (?, ?, ?, ?, ?, ?, ?)`, id, scope[:], period, metric, epoch, units, deadline.UTC())
+	if err != nil {
+		return nil, err
+	}
+	return id, tx.Commit()
+}
+
+func (u *Usage) settle(ctx context.Context, id []byte, state string, units int) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	defer cancel()
+	_, err := u.db.ExecContext(ctx, `
+UPDATE model_usage SET status = ?, charged_units = ?, settled_at = UTC_TIMESTAMP(6)
+WHERE call_id = ? AND status = 'reserved'`, state, units, id)
+	return err
+}
+
+type MeteredModel struct {
+	Usage *Usage
+	Model agent.Model
+}
+
+func (m MeteredModel) Complete(ctx context.Context, request agent.Request) (agent.Response, error) {
+	units := agent.EstimateRequest(request)
+	id, err := m.Usage.reserve(ctx, "chat_tokens", units, 256000, 8000000)
+	if err != nil {
+		return agent.Response{}, err
+	}
+	if err := ctx.Err(); err != nil {
+		return agent.Response{}, errors.Join(err, m.Usage.settle(ctx, id, "released", 0))
+	}
+	response, err := m.Model.Complete(ctx, request)
+	state := "estimated"
+	if response.TotalTokens > 0 {
+		state, units = "actual", response.TotalTokens
+	}
+	return response, errors.Join(err, m.Usage.settle(ctx, id, state, units))
+}
+
+type MeteredEmbedder struct {
+	Usage    *Usage
+	Embedder interface {
+		Embed(context.Context, string, embedding.Kind) ([]float32, error)
+	}
+}
+
+func (m MeteredEmbedder) Embed(ctx context.Context, input string, kind embedding.Kind) ([]float32, error) {
+	id, err := m.Usage.reserve(ctx, "embedding_calls", 1, 200, 10000)
+	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, errors.Join(err, m.Usage.settle(ctx, id, "released", 0))
+	}
+	result, err := m.Embedder.Embed(ctx, input, kind)
+	state := "actual"
+	if err != nil {
+		state = "estimated"
+	}
+	return result, errors.Join(err, m.Usage.settle(ctx, id, state, 1))
+}

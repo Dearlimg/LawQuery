@@ -52,6 +52,7 @@ type progressConsultant interface {
 type Options struct {
 	Consultant   Consultant
 	SecureCookie bool
+	workspace    *workspaceConfig
 }
 
 type Option func(*Options)
@@ -106,8 +107,16 @@ func registerConsultations(router *gin.Engine, options Options) {
 		sources:  make(map[string]sourceUsage),
 		service:  options.Consultant, secure: options.SecureCookie,
 	}
+	checkOrigin := checkSameOrigin()
+	router.GET(conversationPath, handler.current)
+	router.DELETE(conversationPath, checkOrigin, handler.clear)
+	router.POST(consultationPath, checkOrigin, handler.submit)
+	router.POST(cancelPath, checkOrigin, handler.cancel)
+}
+
+func checkSameOrigin() gin.HandlerFunc {
 	sameOrigin := http.NewCrossOriginProtection()
-	checkOrigin := func(c *gin.Context) {
+	return func(c *gin.Context) {
 		if err := sameOrigin.Check(c.Request); err != nil {
 			c.Abort()
 			respond(c, status.Forbidden, nil)
@@ -115,10 +124,6 @@ func registerConsultations(router *gin.Engine, options Options) {
 		}
 		c.Next()
 	}
-	router.GET(conversationPath, handler.current)
-	router.DELETE(conversationPath, checkOrigin, handler.clear)
-	router.POST(consultationPath, checkOrigin, handler.submit)
-	router.POST(cancelPath, checkOrigin, handler.cancel)
 }
 
 func (h *conversations) prune(now time.Time) {
