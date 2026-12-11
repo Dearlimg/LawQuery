@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#f6f4ec">
+  <meta name="theme-color" content="#f8f7f2">
   <title>咨询工作区 · LawQuery</title>
   <link rel="icon" type="image/svg+xml" href="/assets/favicon.svg">
   <link rel="stylesheet" href="/assets/design.css">
@@ -30,6 +30,17 @@
     <symbol id="icon-repeat" viewBox="0 0 24 24"><path d="M20 7v5h-5m4.2 0a7.5 7.5 0 1 0-.8 4"/></symbol>
     <symbol id="icon-chevron" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
   </svg>
+
+  <template id="consultation-flow">
+    <svg class="consultation-flow" viewBox="0 0 54 16" aria-hidden="true" focusable="false">
+      <path class="flow-track" d="M6 8h42"/>
+      <path class="flow-link" data-to="checking" d="M6 8h21"/>
+      <path class="flow-link" data-to="drafting" d="M27 8h21"/>
+      <circle class="flow-node" data-step="searching" cx="6" cy="8" r="3"/>
+      <circle class="flow-node" data-step="checking" cx="27" cy="8" r="3"/>
+      <circle class="flow-node" data-step="drafting" cx="48" cy="8" r="3"/>
+    </svg>
+  </template>
 
   <aside id="navigation" class="sidebar" aria-label="导航">
     <div class="brand">
@@ -95,7 +106,6 @@
 
     <section id="stage" class="stage" aria-label="咨询工作区">
       <div id="welcome" class="welcome measure">
-        <div class="welcome-image" aria-hidden="true"></div>
         <h1 id="welcome-title">从你的问题开始。</h1>
         <p id="welcome-description">描述劳动争议或民事合同问题，逐条核对答复引用的法律依据。</p>
         <div id="examples" class="examples" aria-label="示例问题">
@@ -116,6 +126,9 @@
 
     <div class="composer-area">
       <div class="measure">
+        <button id="jump-latest" class="jump-latest secondary-button" type="button" hidden>
+          回到最新消息 <svg class="icon" aria-hidden="true"><use href="#icon-chevron"/></svg>
+        </button>
         <div id="notice" class="notice" hidden>
           <p id="notice-text" role="status"></p>
           <button id="reload-session" class="text-button" type="button" hidden>重新连接</button>
@@ -123,7 +136,7 @@
         <form id="composer" class="composer" aria-label="提交咨询">
           <div id="agent-fields" class="agent-fields">
             <label for="message" class="visually-hidden">咨询问题</label>
-            <textarea id="message" rows="2" placeholder="描述你的问题，隐去姓名、证件号码等个人信息。"></textarea>
+            <textarea id="message" rows="1" placeholder="描述你的问题，请隐去个人信息。"></textarea>
           </div>
           <div id="source-fields" class="source-fields" hidden>
             <label for="statute">法规名称<input id="statute" type="text" placeholder="例如 劳动合同法" autocomplete="off" disabled required></label>
