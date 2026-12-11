@@ -39,21 +39,32 @@ type tool struct {
 	Function agent.Definition `json:"function"`
 }
 
-func (c *Client) Complete(ctx context.Context, request agent.Request) (agent.Response, error) {
+type chatRequest struct {
+	Model      string            `json:"model"`
+	Messages   []agent.Message   `json:"messages"`
+	Tools      []tool            `json:"tools,omitempty"`
+	ToolChoice string            `json:"tool_choice,omitempty"`
+	MaxTokens  int               `json:"max_tokens"`
+	Thinking   map[string]string `json:"thinking"`
+}
+
+func (c *Client) chatRequest(request agent.Request) chatRequest {
 	tools := make([]tool, 0, len(request.Tools))
 	for _, definition := range request.Tools {
 		tools = append(tools, tool{Type: agent.FunctionType, Function: definition})
 	}
-	body, err := json.Marshal(struct {
-		Model     string            `json:"model"`
-		Messages  []agent.Message   `json:"messages"`
-		Tools     []tool            `json:"tools,omitempty"`
-		MaxTokens int               `json:"max_tokens"`
-		Thinking  map[string]string `json:"thinking"`
-	}{
+	payload := chatRequest{
 		Model: c.model, Messages: request.Messages, Tools: tools, MaxTokens: request.MaxOutput,
 		Thinking: map[string]string{"type": "disabled"},
-	})
+	}
+	if len(tools) > 0 {
+		payload.ToolChoice = "required"
+	}
+	return payload
+}
+
+func (c *Client) Complete(ctx context.Context, request agent.Request) (agent.Response, error) {
+	body, err := json.Marshal(c.chatRequest(request))
 	if err != nil {
 		return agent.Response{}, errors.New("encode model request")
 	}

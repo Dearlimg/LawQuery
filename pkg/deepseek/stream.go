@@ -34,13 +34,9 @@ type streamOptions struct {
 }
 
 type streamRequest struct {
-	Model         string            `json:"model"`
-	Messages      []agent.Message   `json:"messages"`
-	Tools         []tool            `json:"tools,omitempty"`
-	MaxTokens     int               `json:"max_tokens"`
-	Thinking      map[string]string `json:"thinking"`
-	Stream        bool              `json:"stream"`
-	StreamOptions streamOptions     `json:"stream_options"`
+	chatRequest
+	Stream        bool          `json:"stream"`
+	StreamOptions streamOptions `json:"stream_options"`
 }
 
 type streamFrame struct {
@@ -108,15 +104,9 @@ func (c *Client) Stream(ctx context.Context, request agent.Request, onChunk func
 }
 
 func (c *Client) streamBody(request agent.Request) ([]byte, error) {
-	tools := make([]tool, 0, len(request.Tools))
-	for _, definition := range request.Tools {
-		tools = append(tools, tool{Type: agent.FunctionType, Function: definition})
-	}
-	// Thinking 维持原有 disabled 取值，不改变现有请求契约；
-	// reasoning_content 只在平台确实返回时才被消费（兼容层，不假设字段必然存在）。
 	return json.Marshal(streamRequest{
-		Model: c.model, Messages: request.Messages, Tools: tools, MaxTokens: request.MaxOutput,
-		Thinking: map[string]string{"type": "disabled"}, Stream: true,
+		chatRequest:   c.chatRequest(request),
+		Stream:        true,
 		StreamOptions: streamOptions{IncludeUsage: true},
 	})
 }

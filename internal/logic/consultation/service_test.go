@@ -113,6 +113,42 @@ func TestAgentFallbackKeepsVerifiedSources(t *testing.T) {
 	}
 }
 
+func TestFollowupKeepsCurrentQuestionAndRecentAssistantContext(t *testing.T) {
+	history := []Turn{
+		{Message: "较早的事实", Result: Result{Route: RouteAgent, Issues: []Issue{
+			{Status: status.Answered, Text: "较早的结论"},
+			{Status: status.NeedsClarification, Text: "哪一天交付？"},
+		}}},
+		{Message: "上周交付", Result: Result{Route: RouteAgent}},
+		{Message: "证据有哪些？", Result: Result{Route: RouteAgent, Issues: []Issue{
+			{Status: status.Answered, Text: "1. 合同文本。\n2. 催告送达回执。联系 demo@example.com。"},
+		}}},
+		{Message: "查原文", Result: Result{Route: RouteSource}},
+	}
+	const latest = "你说的第二项怎么保存？"
+	model := modelFunc(func(_ context.Context, req agent.Request) (agent.Response, error) {
+		if got := req.Messages[len(req.Messages)-1]; got.Role != agent.RoleUser || got.Content != latest {
+			t.Fatalf("latest question changed: %+v", got)
+		}
+		var got []string
+		for _, message := range req.Messages {
+			if message.Role == agent.RoleAssistant {
+				got = append(got, message.Content)
+			}
+		}
+		want := []string{"哪一天交付？", "1. 合同文本。\n2. 催告送达回执。联系 [已隐去]。"}
+		if !slices.Equal(got, want) {
+			t.Fatalf("assistant context = %q, want %q", got, want)
+		}
+		return invoke("finish", submitAnswer, `{"issues":[{"status":"needs_clarification","text":"您是通过什么渠道送达的？","citation_ids":[]}]}`), nil
+	})
+	service := New(model, &corpusFixture{}, agent.DefaultLimits(), nil)
+	result, code := service.Run(t.Context(), Input{Message: latest}, history)
+	if code != status.OK || result.StopReason != status.Completed {
+		t.Fatalf("unexpected result: %+v / %s", result, code)
+	}
+}
+
 func invoke(id, name, arguments string) agent.Response {
 	return agent.Response{
 		Message: agent.Message{

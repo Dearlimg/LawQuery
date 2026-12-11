@@ -196,7 +196,8 @@ func TestStreamReassemblesToolCallsIncrementally(t *testing.T) {
 		}
 		var request streamRequest
 		if err := json.NewDecoder(r.Body).Decode(&request); err != nil || !request.Stream ||
-			!request.StreamOptions.IncludeUsage || request.Thinking["type"] != "disabled" {
+			!request.StreamOptions.IncludeUsage || request.Thinking["type"] != "disabled" ||
+			request.ToolChoice != "required" {
 			t.Errorf("unexpected stream request: %+v %v", request, err)
 		}
 		w.Header().Set("Content-Type", "text/event-stream")

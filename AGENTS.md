@@ -45,6 +45,8 @@ LawQuery 是面向中国大陆劳动争议和民事合同纠纷的毕业设计�
 | SSE 断线后从头重跑咨询 | 现在用 `id:` 单调序号加内存事件日志 `streamLog`，`Last-Event-ID` 头或 `last_event_id` 查询参数只补发增量帧，不重启 run。 | `TestConsultationResumeFromLastEventID` |
 | 未携带 `thinking:{\"type\":\"disabled\"}` 请求 `deepseek-flash` | 真机对照实验返回约 89KB 英文 `reasoning_content`；带上该参数后 `reasoningChunks=0`，证明配置生效。思考区只展示状态摘要与折叠摘要，不暴露原始长思维链。 | `stream probe live` 对照实验、`TestStreamReassemblesToolCallsIncrementally` |
 | 模型先提交含无效引用的草稿，再修正，或连续两次提交失败 | SSE 曾把两次文本拼成一个答案，还把原始推理和工具参数发给浏览器。每个模型轮次现在独立解析，拒绝时用 `text-reset` 撤回草稿，最终以服务校验和持久化后的结果为准。 | `TestStreamDiscardsRejectedDraftBeforeCorrectedAnswer`、`TestLiveConsultationTypedPartStream` |
+| 上轮问合同不履行，本轮问“我要准备什么材料吗？”或“你说的第二项要怎么保存？” | 旧版先查违约责任，还丢失了上一轮答复中的编号指代。现用近期答复解析指代，由最新问题决定检索目标和答复开头。材料清单应说明各项用途，法律结论仍须核验本轮原文。 | `TestFollowupKeepsCurrentQuestionAndRecentAssistantContext`、`go test -tags live ./internal/logic/consultation -run TestLiveLatestQuestionRelevance` |
+| DeepSeek 在查到资料后直接输出普通文本 | 默认 `tool_choice:auto` 允许绕过提交和引用校验，页面因而只显示搜索结果。普通与流式调用携带客户端工具时统一用 `tool_choice:required`。 | `TestChatCompletionToolProtocol`、`TestStreamReassemblesToolCallsIncrementally` |
 
 ## 待实测
 

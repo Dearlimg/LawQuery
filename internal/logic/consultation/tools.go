@@ -55,7 +55,7 @@ func (s *runState) tools() []agent.Tool {
 		{
 			Definition: agent.Definition{
 				Name:        searchStatutes,
-				Description: "从审核快照检索法条、参考案例和官方问答。使用简短争议描述，不含个人信息。历史适用日只填写已知的用户事实。",
+				Description: "从审核快照检索法条、案例和官方问答。查询须写明本轮要解决的问题，用相关历史补齐指代，不含个人信息。历史适用日只填写已知的用户事实。",
 				Parameters: json.RawMessage(fmt.Sprintf(
 					`{"type":"object","properties":{"query":{"type":"string","minLength":1,"maxLength":%d},"applicable_date":{"type":"string","format":"date","description":"有确切事实时给出 YYYY-MM-DD"}},"required":["query"],"additionalProperties":false}`,
 					maxSearchRunes,
@@ -87,7 +87,7 @@ func (s *runState) tools() []agent.Tool {
 		},
 		{
 			Definition: agent.Definition{
-				Name: submitAnswer, Description: "独立提交最终争点。answered 的引用必须来自本轮 get_evidence。",
+				Name: submitAnswer, Description: "独立提交对用户最新问题的答复，第一句直接作答。answered 的引用必须来自本轮 get_evidence。",
 				Parameters: json.RawMessage(fmt.Sprintf(`{
 					"type":"object","additionalProperties":false,"required":["issues"],
 					"properties":{"issues":{"type":"array","minItems":1,"maxItems":%d,"items":{

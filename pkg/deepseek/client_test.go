@@ -18,15 +18,16 @@ func TestChatCompletionToolProtocol(t *testing.T) {
 			t.Error("unexpected request method or authorization")
 		}
 		var request struct {
-			Thinking struct{ Type string }
-			Messages []agent.Message
-			Tools    []struct{ Type string }
+			Thinking   struct{ Type string }
+			Messages   []agent.Message
+			Tools      []struct{ Type string }
+			ToolChoice string `json:"tool_choice"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 			t.Error(err)
 		}
 		if request.Thinking.Type != "disabled" || len(request.Tools) != 1 || len(request.Messages) != 3 ||
-			request.Messages[2].ToolCallID != "call-1" {
+			request.Messages[2].ToolCallID != "call-1" || request.ToolChoice != "required" {
 			t.Errorf("unexpected request: %+v", request)
 		}
 		_, _ = io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[{"id":"call-2","type":"function","function":{"name":"finish","arguments":"{}"}}]},"finish_reason":"tool_calls"}],"usage":{"total_tokens":27}}`)
