@@ -1,6 +1,6 @@
 ﻿# LawQuery M3 合成验收题集
 
-依据 [M3 计划](2026-12-10-lawquery-m3.md)、[OpenAPI](../../../api/openapi.yaml) 和工作区集成测试。以下用例均待实测。使用隔离测试库、独立 Cookie 容器及合成数据。记录执行日期、Git 版本、环境、结果和证据，凭证与 Cookie 值须脱敏。
+依据 [M3 计划](2026-12-10-lawquery-m3.md)、[OpenAPI](../../../api/openapi.yaml) 和工作区集成测试。已执行的检查见文末。使用隔离测试库、独立 Cookie 容器及合成数据。记录执行日期、Git 版本、环境、结果和证据，凭证与 Cookie 值须脱敏。
 
 请求路径统一以 `/api/v1` 为前缀。先调用 `GET /auth/session` 取得访客 Cookie 和 `csrf_token`，写请求携带当前 Cookie 和 `X-CSRF-Token`。登录后使用响应中的新凭证。注册样例为 `{"username":"alice","password":"Passw0rd!23"}`，另建 `bob`，各用独立浏览器上下文。事项 A 的合成事实为「我于 2026-09-01 支付押金」。
 
@@ -45,3 +45,10 @@
 ## 联调环境记录
 
 据前序群内核查回执，集群 MySQL（`mysql.infra.svc`）、Redis（DB 13）以及 PostgreSQL（pgvector 0.7.2）可经 `natvps` 的转发端口访问。回执未提供具体本地端口。MySQL 测试库 `lawquery_m3_test` 待建，依赖连通性来自前序回执，本轮仅完成契约核对及题集落盘。
+
+### 2026-12-11 复验
+
+- 基线 `e87bd3d`。以临时 MySQL 8.0 和 Redis 7 实例运行 `LAWQUERY_M3_INTEGRATION=1 go test -count=1 -v ./internal/controller -run '^TestM3'`。运行竞争、身份过期与限流、事项与记忆、用量账本四组测试全部通过，用时 64.7 秒。
+- 生产镜像摘要与 `e87bd3d` 对应。就绪探针三项依赖均通过，MySQL 迁移为版本 3 且无脏标记。集成测试使用合成数据和独立实例。仍需单独记录真实浏览器的完整 M3 验收及进程退出与重启演练。
+- 生产 12 张 `ds_*` 表以精确计数核对，共 2,465,697 行。pgvector 的 `dsvec_poc` 有 5,653 条 `text-embedding-v3` 向量，均为 1,024 维且非零，无空值。HNSW 索引返回 5 条近邻。
+- 在线咨询使用 `text-embedding-v4` 和活动快照 1 的 19 条封存向量。对“房东不归还押金怎么办”执行只读 CLI 查询，开启真实向量检索返回 5 条，关闭后为 0 条。实验表未接入在线检索。
