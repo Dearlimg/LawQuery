@@ -1,6 +1,12 @@
 package agent
 
-import "context"
+import (
+	"context"
+	"errors"
+)
+
+// ErrModelAccounting prevents a second provider call when usage accounting fails.
+var ErrModelAccounting = errors.New("model usage accounting failed")
 
 // Chunk 是模型流式响应的中立增量，由具体模型客户端（如 pkg/deepseek）解码产出。
 // 字段命名对齐 OpenAI/DeepSeek 的 delta 语义，但不含任何平台私有结构。

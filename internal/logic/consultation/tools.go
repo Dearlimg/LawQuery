@@ -61,7 +61,8 @@ func (s *runState) tools() []agent.Tool {
 					maxSearchRunes,
 				)),
 			},
-			Run: s.search,
+			Run:        s.search,
+			Replayable: true,
 		},
 		{
 			Definition: agent.Definition{
@@ -70,7 +71,8 @@ func (s *runState) tools() []agent.Tool {
 					`{"type":"object","properties":{"id":{"type":"string","minLength":1}},"required":["id"],"additionalProperties":false}`,
 				),
 			},
-			Run: s.get,
+			Run:       s.get,
+			OnSuccess: s.markRead,
 		},
 		{
 			Definition: agent.Definition{
@@ -172,8 +174,14 @@ func (s *runState) get(_ context.Context, args json.RawMessage) (json.RawMessage
 	if !ok {
 		return nil, agent.Rejection{Code: status.InvalidCitation}
 	}
-	s.read[input.ID] = true
 	return json.Marshal(evidence)
+}
+
+func (s *runState) markRead(result json.RawMessage) {
+	var evidence struct{ ID string }
+	if json.Unmarshal(result, &evidence) == nil && evidence.ID != "" {
+		s.read[evidence.ID] = true
+	}
 }
 
 type submittedAnswer struct {

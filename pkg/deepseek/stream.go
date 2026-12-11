@@ -8,21 +8,16 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math/rand/v2"
 	"net/http"
 	"sort"
 	"strings"
-	"time"
 
 	"LawQuery/internal/logic/agent"
 )
 
 const (
-	streamDoneSentinel  = "[DONE]"
-	maxStreamBytes      = 8 << 20 // 单次流累计上限，防止失控输出撑爆内存
-	streamRetryAttempts = 2       // 仅在「尚未收到任何 chunk」时重试
-	streamRetryBase     = 250 * time.Millisecond
-	streamRetryJitter   = 150 * time.Millisecond
+	streamDoneSentinel = "[DONE]"
+	maxStreamBytes     = 8 << 20 // 单次流累计上限，防止失控输出撑爆内存
 )
 
 // Chunk 是 agent.Chunk 的别名：既保留包内可读性，又让 *Client 直接满足
@@ -68,7 +63,7 @@ type streamFrame struct {
 //
 // 超时由调用方 ctx 的 deadline 约束（agent.Limits.Timeout）；本方法不设
 // http.Client.Timeout，否则长输出会在流中途被掐断。
-// 重试只发生在「尚未收到任何 chunk」之前：一旦流开始，重试会导致工具重复执行。
+// 每次调用只发送一次 HTTP 请求，由 Agent 在剩余预算内决定是否降级。
 func (c *Client) Stream(ctx context.Context, request agent.Request, onChunk func(Chunk)) (agent.Response, error) {
 	if onChunk == nil {
 		onChunk = func(Chunk) {}
@@ -77,30 +72,7 @@ func (c *Client) Stream(ctx context.Context, request agent.Request, onChunk func
 	if err != nil {
 		return agent.Response{}, errors.New("encode model stream request")
 	}
-	var lastErr error
-	for attempt := 0; attempt < streamRetryAttempts; attempt++ {
-		if attempt > 0 {
-			wait := streamRetryBase + time.Duration(rand.N(int64(streamRetryJitter)))
-			select {
-			case <-ctx.Done():
-				return agent.Response{}, ctx.Err()
-			case <-time.After(wait):
-			}
-		}
-		started := false
-		response, err := c.doStream(ctx, body, func(chunk Chunk) {
-			started = true
-			onChunk(chunk)
-		})
-		if err == nil {
-			return response, nil
-		}
-		lastErr = err
-		if started {
-			break
-		}
-	}
-	return agent.Response{}, lastErr
+	return c.doStream(ctx, body, onChunk)
 }
 
 func (c *Client) streamBody(request agent.Request) ([]byte, error) {
@@ -131,11 +103,15 @@ func (c *Client) doStream(ctx context.Context, body []byte, onChunk func(Chunk))
 	return decodeStream(ctx, resp.Body, onChunk)
 }
 
-func decodeStream(ctx context.Context, body io.Reader, onChunk func(Chunk)) (agent.Response, error) {
+func decodeStream(ctx context.Context, body io.Reader, onChunk func(Chunk)) (response agent.Response, streamErr error) {
 	reader := bufio.NewReader(body)
 	acc := newStreamAccumulator()
+	defer func() {
+		if streamErr != nil {
+			response = agent.Response{TotalTokens: acc.totalTokens}
+		}
+	}()
 	var total int
-	seenDone := false
 	for {
 		if err := ctx.Err(); err != nil {
 			return agent.Response{}, err
@@ -151,7 +127,7 @@ func decodeStream(ctx context.Context, body io.Reader, onChunk func(Chunk)) (age
 				data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
 				switch {
 				case data == streamDoneSentinel:
-					seenDone = true
+					return acc.response(), nil
 				case data == "" || strings.HasPrefix(data, ":"):
 					// 空帧与注释帧（心跳）忽略
 				default:
@@ -173,7 +149,7 @@ func decodeStream(ctx context.Context, body io.Reader, onChunk func(Chunk)) (age
 			return agent.Response{}, errors.New("read model stream")
 		}
 	}
-	if !seenDone && acc.finishReason == "" {
+	if acc.finishReason == "" {
 		return agent.Response{}, errors.New("model stream ended before completion")
 	}
 	return acc.response(), nil

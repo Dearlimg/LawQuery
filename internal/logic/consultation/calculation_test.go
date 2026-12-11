@@ -34,6 +34,29 @@ func calculationFacts(t *testing.T, req agent.Request) []struct {
 	return nil
 }
 
+func TestCalculationContextStaysWithCurrentQuestionUnderBudgetPressure(t *testing.T) {
+	input := Input{Message: "分别支付10元和20元。"}
+	limits := agent.DefaultLimits()
+	var minimum int
+	probe := modelFunc(func(_ context.Context, req agent.Request) (agent.Response, error) {
+		if len(calculationFacts(t, req)) != 2 {
+			t.Fatal("fixture is missing current calculation facts")
+		}
+		minimum = agent.EstimateRequest(req)
+		return agent.Response{}, nil
+	})
+	New(probe, &corpusFixture{}, limits, nil).Run(t.Context(), input, nil)
+	limits.Tokens = minimum - 1
+	model := modelFunc(func(_ context.Context, req agent.Request) (agent.Response, error) {
+		t.Fatalf("model called without enough room for the current turn: %+v", req.Messages)
+		return agent.Response{}, nil
+	})
+	result, _ := New(model, &corpusFixture{}, limits, nil).Run(t.Context(), input, nil)
+	if result.StopReason != status.TokenBudget {
+		t.Fatalf("stop reason = %s", result.StopReason)
+	}
+}
+
 func TestCalculationUsesCurrentFactsAndRendersVerifiedResult(t *testing.T) {
 	question := "我交了0.10元，又交了＋0.20元，退了－0.05元。"
 	var calls int

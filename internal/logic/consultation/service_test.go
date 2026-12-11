@@ -20,6 +20,7 @@ func (f modelFunc) Complete(ctx context.Context, req agent.Request) (agent.Respo
 type corpusFixture struct {
 	searches int
 	query    corpus.Query
+	found    []corpus.Citation
 }
 
 func (f *corpusFixture) Active(context.Context) (corpus.Snapshot, error) {
@@ -29,6 +30,9 @@ func (f *corpusFixture) Active(context.Context) (corpus.Snapshot, error) {
 func (f *corpusFixture) Find(_ context.Context, _ corpus.Snapshot, query corpus.Query) ([]corpus.Citation, error) {
 	f.searches++
 	f.query = query
+	if f.found != nil {
+		return f.found, nil
+	}
 	return []corpus.Citation{{ID: "source-1", Title: "测试资料", Excerpt: "合成测试内容", DocumentType: corpus.DocumentStatute}}, nil
 }
 
@@ -146,6 +150,29 @@ func TestFollowupKeepsCurrentQuestionAndRecentAssistantContext(t *testing.T) {
 	result, code := service.Run(t.Context(), Input{Message: latest}, history)
 	if code != status.OK || result.StopReason != status.Completed {
 		t.Fatalf("unexpected result: %+v / %s", result, code)
+	}
+}
+
+func TestMemoryRecallKeepsRecentFactUnderBudgetPressure(t *testing.T) {
+	const remembered = "已书面通知，联系人 [已隐去]。"
+	limits := agent.DefaultLimits()
+	limits.Tokens = 8192
+	ctx := WithPreparedRun(t.Context(), PreparedRun{Facts: []Fact{
+		{MessageID: "old", Text: strings.Repeat("旧", 3000)},
+		{MessageID: "recent", Text: "已书面通知，联系人 demo@example.com。"},
+	}})
+	model := modelFunc(func(_ context.Context, req agent.Request) (agent.Response, error) {
+		if !slices.ContainsFunc(req.Messages, func(message agent.Message) bool {
+			return message.Role == agent.RoleUser && strings.Contains(message.Content, remembered) &&
+				strings.Contains(message.Content, `"message_id":"recent"`)
+		}) {
+			t.Fatal("recent redacted fact and provenance were lost under budget pressure")
+		}
+		return invoke("answer", submitAnswer, `{"issues":[{"status":"needs_clarification","text":"请补充日期。","citation_ids":[]}]}`), nil
+	})
+	result, _ := New(model, &corpusFixture{}, limits, nil).Run(ctx, Input{Message: "下一步该怎么办？"}, nil)
+	if result.StopReason != status.Completed {
+		t.Fatalf("unexpected result: %s", result.StopReason)
 	}
 }
 

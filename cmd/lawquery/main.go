@@ -101,7 +101,7 @@ func run(ctx context.Context, logger *slog.Logger) error {
 		return embeddingErr
 	}
 	if model != nil {
-		model = workspace.MeteredModel{Usage: usage, Model: model}
+		model = usage.MeterModel(model)
 	}
 	service := consultation.New(model, repository, limits, logger)
 	router := controller.New(controller.Dependencies{

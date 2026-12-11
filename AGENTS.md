@@ -6,8 +6,9 @@ LawQuery 是面向中国大陆劳动争议和民事合同纠纷的毕业设计�
 
 - 需求与设计见 [PRD](docs/PRD/LawQuery-PRD.md)、[技术设计](docs/superpowers/specs/2026-12-09-lawquery-technical-design.md) 和 [开发排期](docs/superpowers/plans/2026-12-09-lawquery-development-schedule.md)。
 - `cmd/lawquery` 启动 HTTP 服务并嵌入 `internal/web` 的 HTML/CSS/JS。`cmd/lawqueryctl` 提供 `migrate up`、`model smoke`、`stream probe` 和 `stream probe live`（后者需环境变量 `DEEPSEEK_API_KEY`）。Agent 循环在 `internal/logic/agent`，咨询编排在 `internal/logic/consultation`，DeepSeek 协议适配在 `pkg/deepseek`。
-- MySQL 保存业务数据和审核原文，PostgreSQL + pgvector 保存按快照封存的向量索引，Redis 保留依赖探针。当前匿名会话、限流和请求重放有界地保存在单进程内。版本化 SQL 在 `migrations/`，HTTP 契约在 [api/openapi.yaml](api/openapi.yaml)。
+- MySQL 保存业务数据和审核原文，PostgreSQL + pgvector 保存按快照封存的向量索引。工作区入口用 Redis 管理访客会话、限流和租约，并为账号在 MySQL 保存咨询终态和用量记录。版本化 SQL 在 `migrations/`，HTTP 契约在 [api/openapi.yaml](api/openapi.yaml)。
 - 本地命令见 [README.md](README.md)，共享集群的初始化、发布和回滚见 [deploy/README.md](deploy/README.md)。
+- 核心 Agent 的结构、课程模块映射和运行边界见 [Learn Claude Code 逐章对照](docs/superpowers/specs/2026-12-11-lawquery-agent-harness.md)。
 
 ## 开发约定
 
@@ -41,8 +42,11 @@ LawQuery 是面向中国大陆劳动争议和民事合同纠纷的毕业设计�
 | 声明用了 SSE 但答案一次性整体出现 | 根因是四处叠加：`pkg/deepseek` 的 `Complete` 用 `io.ReadAll` 一次性读取、Agent 只有 `Complete`、答案经 `submit_answer` 以完整 JSON 参数提交、前端 `renderResult` 的 `replaceChildren` 清掉流式追加内容。现改为 `stream:true` 真流式、可选 `StreamingModel`、统一 typed part 帧与 `StreamView` 分区时间线，答案正文即使来自工具参数也归一化为 `text-delta`。 | `TestConsultationTypedPartStreamContract`、`TestLiveConsultationTypedPartStream`、`TestArgumentTextExtractorMatchesFinalAnswer` |
 | 增量 JSON 参数中的 `\uXXXX`、UTF-16 代理对或 UTF-8 多字节字符被分片切断 | 直接按字符串截取会解出乱码或漏字。解析器用四态词法扫描加缓冲，只识别 `issues[N].text` 路径，结构合法性仍由参数闭合后的 `json.Unmarshal` 兜底。 | `TestArgumentTextExtractorUnicodeEscapeSplitAcrossFragments`、`TestArgumentTextExtractorSurrogatePairAndEscapes`、`TestArgumentTextExtractorSplitsUTF8RuneAcrossFragments` |
 | 流式 HTTP 客户端沿用普通请求的 `Timeout` | 长输出会被客户端超时中途掐断。现在 `streamHTTP` 不设 `Timeout`，由调用方 `ctx` 的 deadline 约束。 | `TestStreamHonoursContextCancellation`、`stream probe live` |
-| 流开始后重试或降级回非流式 | 会造成工具重复执行。现在只在「尚未收到任何 chunk」前重试；`RunStream` 的降级回 `Complete` 也只在未流式化时发生。 | `TestStreamRetriesOnlyBeforeFirstChunk`、`TestStreamDoesNotRetryAfterChunksArrived` |
-| SSE 断线后从头重跑咨询 | 现在用 `id:` 单调序号加内存事件日志 `streamLog`，`Last-Event-ID` 头或 `last_event_id` 查询参数只补发增量帧，不重启 run。 | `TestConsultationResumeFromLastEventID` |
+| DeepSeek 首片前失败，或流开始后中断 | 每次模型调用只派发一个 HTTP 请求。首片前的降级必须另有调用和 token 预算，且继续经过用量计量。已经收到 chunk、额度拒绝或计量故障时直接结束，保留已收到的用量。 | `TestStreamDispatchesOnceBeforeFirstChunk`、`TestStreamFallbackHonorsCancellationAndQuota`、`TestStreamFallbackRequiresAnotherModelCall`、`TestInvalidStreamPreservesReportedUsageWithoutReturningTools` |
+| 生产模型加上用量计量后丢失流式接口，或上游在 `[DONE]` 后保持连接 | 包装器保留流式能力，共用预留和结算。客户端收到 `[DONE]` 即完成读取。 | `TestModelMeteringPreservesStreaming`、`TestStreamReturnsOnDoneBeforeConnectionCloses` |
+| 一段草稿中的邮箱或手机号横跨多个流片段 | 暂存可能构成标识符的尾部，确认边界后先脱敏再输出。 | `TestStreamRedactsIdentifiersAcrossDraftChunks` |
+| 本轮计算资料、较新的事项记忆或已核验原文遇到上下文预算压力 | 本轮计算事实与问题一同保留，历史记忆按条裁剪，旧检索候选可重取。原文结果通过输出校验后才登记已读。 | `TestCalculationContextStaysWithCurrentQuestionUnderBudgetPressure`、`TestMemoryRecallKeepsRecentFactUnderBudgetPressure`、`TestContextCompactsOldSearchAndRetainsLatestEvidence`、`TestUndeliveredEvidenceCannotSupportAnswered` |
+| SSE 断线后用原键重试 | 内存入口使用 `streamLog` 和 `Last-Event-ID` 补发增量帧。生产工作区入口使用同一幂等键重放已存终态。 | `TestConsultationResumeFromLastEventID`、`TestConsultationReplayAndCancellation` |
 | 未携带 `thinking:{\"type\":\"disabled\"}` 请求 `deepseek-flash` | 真机对照实验返回约 89KB 英文 `reasoning_content`；带上该参数后 `reasoningChunks=0`，证明配置生效。思考区只展示状态摘要与折叠摘要，不暴露原始长思维链。 | `stream probe live` 对照实验、`TestStreamReassemblesToolCallsIncrementally` |
 | 模型先提交含无效引用的草稿，再修正，或连续两次提交失败 | SSE 曾把两次文本拼成一个答案，还把原始推理和工具参数发给浏览器。每个模型轮次现在独立解析，拒绝时用 `text-reset` 撤回草稿，最终以服务校验和持久化后的结果为准。 | `TestStreamDiscardsRejectedDraftBeforeCorrectedAnswer`、`TestLiveConsultationTypedPartStream` |
 | 上轮问合同不履行，本轮问“我要准备什么材料吗？”或“你说的第二项要怎么保存？” | 旧版先查违约责任，还丢失了上一轮答复中的编号指代。现用近期答复解析指代，由最新问题决定检索目标和答复开头。材料清单应说明各项用途，法律结论仍须核验本轮原文。 | `TestFollowupKeepsCurrentQuestionAndRecentAssistantContext`、`go test -tags live ./internal/logic/consultation -run TestLiveLatestQuestionRelevance` |

@@ -33,6 +33,10 @@ type Tool struct {
 	Definition Definition
 	Run        func(context.Context, json.RawMessage) (json.RawMessage, error)
 	Terminal   bool
+	// Replayable results may be compacted after a newer tool batch has been delivered.
+	Replayable bool
+	// OnSuccess observes a result that passed the harness's output checks.
+	OnSuccess func(json.RawMessage)
 }
 
 // Rejection carries a safe error code that can be sent back to the model.
@@ -64,6 +68,14 @@ type Request struct {
 	Messages  []Message
 	Tools     []Definition
 	MaxOutput int
+}
+
+// Turn separates optional history from the messages required for the current question.
+type Turn struct {
+	System   []Message
+	History  [][]Message
+	Context  []Message
+	Question Message
 }
 
 type Response struct {

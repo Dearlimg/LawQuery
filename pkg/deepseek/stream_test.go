@@ -260,7 +260,36 @@ func TestStreamRejectsTruncatedStream(t *testing.T) {
 	}
 }
 
-func TestStreamRetriesOnlyBeforeFirstChunk(t *testing.T) {
+func TestInvalidStreamPreservesReportedUsageWithoutReturningTools(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(sseToolFrame(0, "call_1", "submit_answer", "")))
+		_, _ = w.Write([]byte("data: {\"usage\":{\"total_tokens\":42}}\n\ndata: broken\n\n"))
+	}))
+	defer server.Close()
+	client := New(server.URL, "fixture-key", "fixture-model", time.Second)
+	response, err := client.Stream(t.Context(), agent.Request{}, nil)
+	if err == nil || response.TotalTokens != 42 || len(response.Message.ToolCalls) != 0 {
+		t.Fatalf("incomplete stream: response=%+v, error=%v", response, err)
+	}
+}
+
+func TestStreamReturnsOnDoneBeforeConnectionCloses(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(sseFinish("stop") + "data: [DONE]\n\n"))
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	defer server.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	client := New(server.URL, "fixture-key", "fixture-model", time.Second)
+	response, err := client.Stream(ctx, agent.Request{}, nil)
+	if err != nil || response.FinishReason != "stop" {
+		t.Fatalf("finished stream waited for the connection to close: response=%+v, error=%v", response, err)
+	}
+}
+
+func TestStreamDispatchesOnceBeforeFirstChunk(t *testing.T) {
 	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		n := calls.Add(1)
@@ -272,11 +301,11 @@ func TestStreamRetriesOnlyBeforeFirstChunk(t *testing.T) {
 	}))
 	defer server.Close()
 	client := New(server.URL, "fixture-key", "fixture-model", time.Second)
-	if _, err := client.Stream(t.Context(), agent.Request{}, nil); err != nil {
-		t.Fatal(err)
+	if _, err := client.Stream(t.Context(), agent.Request{}, nil); err == nil {
+		t.Fatal("expected the first HTTP failure to reach the runner")
 	}
-	if calls.Load() != 2 {
-		t.Fatalf("expected exactly one retry, got %d calls", calls.Load())
+	if calls.Load() != 1 {
+		t.Fatalf("expected one dispatch per metered attempt, got %d calls", calls.Load())
 	}
 }
 

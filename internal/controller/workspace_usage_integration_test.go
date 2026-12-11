@@ -82,11 +82,20 @@ WHERE scope_sha256=? AND metric=? AND status=?`, scope[:], metric, state).Scan(&
 	request := agent.Request{Messages: []agent.Message{{Role: agent.RoleUser, Content: "合成账本测试"}}, MaxOutput: 64}
 	predicted := agent.EstimateRequest(request)
 	reported := 17
-	model := workspace.MeteredModel{Usage: usage, Model: m3ModelFunc(
+	model := usage.MeterModel(m3ModelFunc(
 		func(ctx context.Context, _ agent.Request) (agent.Response, error) {
-			return agent.Response{TotalTokens: reported}, assertReserved(ctx, "chat_tokens", predicted)
+			if err := assertReserved(ctx, "chat_tokens", predicted); err != nil {
+				return agent.Response{}, err
+			}
+			if reported > 0 {
+				// Another caller can charge the estimate while this call is finishing.
+				_, err := db.ExecContext(ctx, `UPDATE model_usage SET status='estimated',
+charged_units=reserved_units, settled_at=UTC_TIMESTAMP(6) WHERE scope_sha256=? AND status='reserved'`, scope[:])
+				return agent.Response{TotalTokens: reported}, err
+			}
+			return agent.Response{}, nil
 		},
-	)}
+	))
 	if _, err := model.Complete(callCtx, request); err != nil {
 		t.Fatal(err)
 	}

@@ -90,7 +90,7 @@ func (r *Runner) Run(
 	history [][]Message,
 	observe func(Event),
 ) Result {
-	return r.run(ctx, current, history, observe, nil)
+	return r.RunTurn(ctx, legacyTurn(current, history), observe, nil)
 }
 
 // RunStream 在模型支持流式时逐块回调 onChunk，让调用方把生成过程实时推给前端。
@@ -102,13 +102,21 @@ func (r *Runner) RunStream(
 	observe func(Event),
 	onChunk func(Chunk),
 ) Result {
-	return r.run(ctx, current, history, observe, onChunk)
+	return r.RunTurn(ctx, legacyTurn(current, history), observe, onChunk)
 }
 
-func (r *Runner) run(
+func legacyTurn(question Message, history [][]Message) Turn {
+	turn := Turn{Question: question, History: history}
+	if len(history) > 0 && len(history[0]) == 1 && history[0][0].Role == RoleSystem {
+		turn.System, turn.History = history[0], history[1:]
+	}
+	return turn
+}
+
+// RunTurn drives the same tool loop for streaming and non-streaming models.
+func (r *Runner) RunTurn(
 	ctx context.Context,
-	current Message,
-	history [][]Message,
+	turn Turn,
 	observe func(Event),
 	onChunk func(Chunk),
 ) (result Result) {
@@ -123,62 +131,34 @@ func (r *Runner) run(
 		observe(Event{Kind: EventFinish, Code: result.StopReason, Duration: time.Since(started), Tokens: result.Tokens})
 	}()
 
-	var system []Message
-	if len(history) > 0 && len(history[0]) == 1 && history[0][0].Role == RoleSystem {
-		system, history = history[0], history[1:]
-	}
-	exchange := []Message{current}
+	history := turn.History
+	exchange := append(slices.Clone(turn.Context), turn.Question)
+	var replayable []int
+	var latestBatchStart int
 	var terminalAttempts int
 	for result.ModelCalls < r.limits.ModelCalls {
 		if ctx.Err() != nil {
 			result.StopReason = contextStop(ctx)
 			return result
 		}
-		request, reservation, kept := r.request(system, history, exchange, r.limits.Tokens-result.Tokens)
-		if reservation > r.limits.Tokens-result.Tokens {
+		remaining := r.limits.Tokens - result.Tokens
+		request, reservation, kept := r.request(turn.System, history, exchange, remaining)
+		for reservation > remaining && len(replayable) > 0 && replayable[0] < latestBatchStart {
+			index := replayable[0]
+			replayable = replayable[1:]
+			if len(exchange[index].Content) <= len(compactedToolResult) {
+				continue
+			}
+			exchange[index].Content = compactedToolResult
+			request, reservation, kept = r.request(turn.System, history, exchange, remaining)
+		}
+		if reservation > remaining {
 			result.StopReason = status.TokenBudget
 			return result
 		}
 		history = history[kept:]
 
-		result.ModelCalls++
-		observe(Event{Kind: EventModelStart, Code: status.OK})
-		started := time.Now()
-		var response Response
-		var err error
-		streamed := false
-		if streaming, ok := r.model.(StreamingModel); ok && onChunk != nil {
-			wrapped := func(chunk Chunk) {
-				streamed = true
-				onChunk(chunk)
-			}
-			response, err = streaming.Stream(ctx, request, wrapped)
-			if err != nil && !streamed && ctx.Err() == nil && !errors.Is(err, status.ErrQuotaExhausted) {
-				// 流还没开始就失败：退回一次性 Complete，功能不丢，仅体验降级。
-				response, err = r.model.Complete(ctx, request)
-			}
-		} else {
-			response, err = r.model.Complete(ctx, request)
-		}
-		used := response.TotalTokens
-		if used <= 0 {
-			used = reservation
-		}
-		overBudget := used > r.limits.Tokens-result.Tokens
-		result.Tokens += min(used, math.MaxInt-result.Tokens)
-		code := status.OK
-		switch {
-		case ctx.Err() != nil:
-			code = contextStop(ctx)
-		case err != nil:
-			code = status.ModelError
-			if errors.Is(err, status.ErrQuotaExhausted) {
-				code = status.QuotaExhausted
-			}
-		case overBudget:
-			code = status.TokenBudget
-		}
-		observe(Event{Kind: EventModel, Code: code, Duration: time.Since(started), Tokens: used})
+		response, code := r.modelTurn(ctx, request, reservation, &result, observe, onChunk)
 		if code != status.OK {
 			result.StopReason = code
 			return result
@@ -194,6 +174,7 @@ func (r *Runner) run(
 			return result
 		}
 		response.Message.Role = RoleAssistant
+		latestBatchStart = len(exchange)
 		exchange = append(exchange, response.Message)
 		batchError := r.batchError(calls)
 
@@ -229,12 +210,70 @@ func (r *Runner) run(
 				result.StopReason = status.TerminalRejected
 				return result
 			}
+			if code == status.OK && r.tools[call.Function.Name].Replayable {
+				replayable = append(replayable, len(exchange))
+			}
 			exchange = append(exchange, Message{Role: RoleTool, ToolCallID: call.ID, Content: string(payload)})
 		}
 	}
 
 	result.StopReason = status.ModelBudget
 	return result
+}
+
+func (r *Runner) modelTurn(ctx context.Context, request Request, reservation int, result *Result, observe func(Event), onChunk func(Chunk)) (Response, status.Code) {
+	streaming, ok := r.model.(StreamingModel)
+	if !ok || onChunk == nil {
+		response, code, _ := r.modelAttempt(ctx, request, reservation, result, observe, r.model.Complete)
+		return response, code
+	}
+	streamed := false
+	response, code, err := r.modelAttempt(ctx, request, reservation, result, observe, func(ctx context.Context, request Request) (Response, error) {
+		return streaming.Stream(ctx, request, func(chunk Chunk) {
+			streamed = true
+			onChunk(chunk)
+		})
+	})
+	if code != status.ModelError || streamed || response.TotalTokens > 0 || errors.Is(err, ErrModelAccounting) {
+		return response, code
+	}
+	if ctx.Err() != nil {
+		return response, contextStop(ctx)
+	}
+	if result.ModelCalls >= r.limits.ModelCalls {
+		return response, status.ModelBudget
+	}
+	if reservation > r.limits.Tokens-result.Tokens {
+		return response, status.TokenBudget
+	}
+	response, code, _ = r.modelAttempt(ctx, request, reservation, result, observe, r.model.Complete)
+	return response, code
+}
+
+func (r *Runner) modelAttempt(ctx context.Context, request Request, reservation int, result *Result, observe func(Event), invoke func(context.Context, Request) (Response, error)) (Response, status.Code, error) {
+	result.ModelCalls++
+	observe(Event{Kind: EventModelStart, Code: status.OK})
+	started := time.Now()
+	response, err := invoke(ctx, request)
+	used := response.TotalTokens
+	if used <= 0 {
+		used = reservation
+	}
+	overBudget := used > r.limits.Tokens-result.Tokens
+	result.Tokens += min(used, math.MaxInt-result.Tokens)
+	code := status.OK
+	switch {
+	case ctx.Err() != nil:
+		code = contextStop(ctx)
+	case errors.Is(err, status.ErrQuotaExhausted):
+		code = status.QuotaExhausted
+	case err != nil:
+		code = status.ModelError
+	case overBudget:
+		code = status.TokenBudget
+	}
+	observe(Event{Kind: EventModel, Code: code, Duration: time.Since(started), Tokens: used})
+	return response, code, err
 }
 
 func validCalls(calls []Call) bool {
@@ -293,6 +332,9 @@ func (r *Runner) execute(ctx context.Context, call Call) (json.RawMessage, statu
 	}
 	if err != nil || len(result) > maxToolPayload || !json.Valid(result) {
 		return toolError(status.ToolFailed)
+	}
+	if tool.OnSuccess != nil && ctx.Err() == nil {
+		tool.OnSuccess(result)
 	}
 	return result, status.OK, tool.Terminal
 }

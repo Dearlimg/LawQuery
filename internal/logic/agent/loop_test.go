@@ -173,6 +173,7 @@ func TestStreamFallbackHonorsCancellationAndQuota(t *testing.T) {
 	}{
 		{name: "provider failure", want: status.QuotaExhausted, fallback: 1},
 		{name: "quota refusal", want: status.QuotaExhausted},
+		{name: "accounting failure", want: status.ModelError},
 		{name: "cancellation", want: status.UserCancelled},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -185,6 +186,8 @@ func TestStreamFallbackHonorsCancellationAndQuota(t *testing.T) {
 					return ctx.Err()
 				case "quota refusal":
 					return status.ErrQuotaExhausted
+				case "accounting failure":
+					return ErrModelAccounting
 				default:
 					return errors.New("stream unavailable")
 				}
@@ -197,6 +200,39 @@ func TestStreamFallbackHonorsCancellationAndQuota(t *testing.T) {
 			if got.StopReason != tc.want || model.completes != tc.fallback {
 				t.Fatalf("stop reason %q, fallback calls %d", got.StopReason, model.completes)
 			}
+			if got.ModelCalls != 1+tc.fallback {
+				t.Fatalf("model calls = %d, want %d", got.ModelCalls, 1+tc.fallback)
+			}
 		})
+	}
+}
+
+func TestStreamFallbackRequiresAnotherModelCall(t *testing.T) {
+	model := &failingStreamModel{stream: func() error { return errors.New("stream unavailable") }}
+	limits := DefaultLimits()
+	limits.ModelCalls = 1
+	runner, err := New(model, nil, limits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := runner.RunStream(t.Context(), Message{Role: RoleUser, Content: "example"}, nil, nil, func(Chunk) {})
+	if got.StopReason != status.ModelBudget || model.completes != 0 || got.ModelCalls != 1 {
+		t.Fatalf("unexpected fallback with no calls left: %+v, complete=%d", got, model.completes)
+	}
+}
+
+func TestStreamFallbackReservesAnotherTokenBudget(t *testing.T) {
+	model := &failingStreamModel{stream: func() error { return errors.New("stream unavailable") }}
+	limits := DefaultLimits()
+	question := Message{Role: RoleUser, Content: "example"}
+	reservation := EstimateRequest(Request{Messages: []Message{question}, Tools: []Definition{}, MaxOutput: limits.MaxOutput})
+	limits.Tokens = 2*reservation - 1
+	runner, err := New(model, nil, limits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := runner.RunStream(t.Context(), question, nil, nil, func(Chunk) {})
+	if got.StopReason != status.TokenBudget || model.completes != 0 || got.Tokens != reservation {
+		t.Fatalf("fallback exceeded token budget: %+v, complete=%d", got, model.completes)
 	}
 }

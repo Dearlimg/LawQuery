@@ -83,30 +83,67 @@ func (u *Usage) settle(ctx context.Context, id []byte, state string, units int) 
 	defer cancel()
 	_, err := u.db.ExecContext(ctx, `
 UPDATE model_usage SET status = ?, charged_units = ?, settled_at = UTC_TIMESTAMP(6)
-WHERE call_id = ? AND status = 'reserved'`, state, units, id)
+WHERE call_id = ? AND (status = 'reserved' OR (status = 'estimated' AND ? IN ('actual', 'released')))
+`, state, units, id, state)
 	return err
 }
 
-type MeteredModel struct {
-	Usage *Usage
-	Model agent.Model
+type modelUsage interface {
+	reserve(context.Context, string, int, int, int) ([]byte, error)
+	settle(context.Context, []byte, string, int) error
 }
 
-func (m MeteredModel) Complete(ctx context.Context, request agent.Request) (agent.Response, error) {
+type meteredModel struct {
+	usage modelUsage
+	model agent.Model
+}
+
+type meteredStreamingModel struct {
+	meteredModel
+	streaming agent.StreamingModel
+}
+
+// MeterModel preserves the provider's optional streaming capability.
+func (u *Usage) MeterModel(model agent.Model) agent.Model {
+	return meterModel(u, model)
+}
+
+func meterModel(usage modelUsage, model agent.Model) agent.Model {
+	metered := meteredModel{usage: usage, model: model}
+	if streaming, ok := model.(agent.StreamingModel); ok {
+		return meteredStreamingModel{meteredModel: metered, streaming: streaming}
+	}
+	return metered
+}
+
+func (m meteredModel) Complete(ctx context.Context, request agent.Request) (agent.Response, error) {
+	return m.call(ctx, request, m.model.Complete)
+}
+
+func (m meteredStreamingModel) Stream(ctx context.Context, request agent.Request, emit func(agent.Chunk)) (agent.Response, error) {
+	return m.call(ctx, request, func(ctx context.Context, request agent.Request) (agent.Response, error) {
+		return m.streaming.Stream(ctx, request, emit)
+	})
+}
+
+func (m meteredModel) call(ctx context.Context, request agent.Request, invoke func(context.Context, agent.Request) (agent.Response, error)) (agent.Response, error) {
 	units := agent.EstimateRequest(request)
-	id, err := m.Usage.reserve(ctx, "chat_tokens", units, 256000, 8000000)
+	id, err := m.usage.reserve(ctx, "chat_tokens", units, 256000, 8000000)
 	if err != nil {
-		return agent.Response{}, err
+		return agent.Response{}, errors.Join(err, agent.ErrModelAccounting)
 	}
 	if err := ctx.Err(); err != nil {
-		return agent.Response{}, errors.Join(err, m.Usage.settle(ctx, id, "released", 0))
+		return agent.Response{}, errors.Join(err, m.usage.settle(ctx, id, "released", 0))
 	}
-	response, err := m.Model.Complete(ctx, request)
+	response, err := invoke(ctx, request)
 	state := "estimated"
 	if response.TotalTokens > 0 {
 		state, units = "actual", response.TotalTokens
 	}
-	return response, errors.Join(err, m.Usage.settle(ctx, id, state, units))
+	if settleErr := m.usage.settle(ctx, id, state, units); settleErr != nil {
+		err = errors.Join(err, agent.ErrModelAccounting, settleErr)
+	}
+	return response, err
 }
 
 type MeteredEmbedder struct {

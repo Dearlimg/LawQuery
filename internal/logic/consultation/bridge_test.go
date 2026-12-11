@@ -79,3 +79,33 @@ func TestStreamDiscardsRejectedDraftBeforeCorrectedAnswer(t *testing.T) {
 		})
 	}
 }
+
+func TestStreamRedactsIdentifiersAcrossDraftChunks(t *testing.T) {
+	fragments := []string{
+		`{"issues":[{"status":"needs_clarification","text":"请核实。邮箱 de`,
+		`mo@example`,
+		`.com，电话 +86 13800`,
+		`138000","citation_ids":[]}]}`,
+	}
+	var text strings.Builder
+	model := streamModelFunc(func(_ context.Context, _ agent.Request, emit func(agent.Chunk)) (agent.Response, error) {
+		emit(agent.Chunk{ToolCallIndex: 0, ToolCallID: "answer", ToolName: submitAnswer})
+		for _, fragment := range fragments {
+			emit(agent.Chunk{ToolCallIndex: 0, ArgumentsDelta: fragment})
+		}
+		return invoke("answer", submitAnswer, strings.Join(fragments, "")), nil
+	})
+	emitter := NewEmitter("test", func(_ int64, p Part) {
+		if p.Type == PartTextReset {
+			t.Error("an accepted, redacted draft should not need a reset")
+		}
+		if p.Type == PartTextDelta {
+			text.WriteString(p.Delta)
+		}
+	})
+	result, _ := New(model, &corpusFixture{}, agent.DefaultLimits(), nil).RunWithEvents(t.Context(), Input{Message: "测试"}, nil, emitter)
+	const want = "请核实。邮箱 [已隐去]，电话 [已隐去]"
+	if text.String() != want || len(result.Issues) != 1 || result.Issues[0].Text != want {
+		t.Fatalf("draft = %q, final = %+v", text.String(), result.Issues)
+	}
+}

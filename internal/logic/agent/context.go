@@ -2,7 +2,10 @@ package agent
 
 import "encoding/json"
 
-const modelFramingAllowance = 32
+const (
+	modelFramingAllowance = 32
+	compactedToolResult   = `{"compacted":true,"hint":"Call the tool again if the result is needed."}`
+)
 
 func (r *Runner) request(
 	system []Message,

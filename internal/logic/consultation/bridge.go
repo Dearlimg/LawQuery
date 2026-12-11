@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"LawQuery/internal/logic/agent"
 	"LawQuery/internal/status"
@@ -18,7 +19,7 @@ type streamBridge struct {
 	extractor *deepseek.ArgumentTextExtractor
 	answerAt  int
 	calls     map[int]streamCall
-	preview   map[int]*strings.Builder
+	preview   map[int]*draftIssue
 	step      int
 	stepID    string
 }
@@ -26,6 +27,12 @@ type streamBridge struct {
 type streamCall struct {
 	id, name string
 	started  bool
+}
+
+type draftIssue struct {
+	text    strings.Builder
+	pending string
+	bytes   int
 }
 
 func newStreamBridge(emit *Emitter) *streamBridge {
@@ -57,18 +64,42 @@ func (b *streamBridge) onChunk(chunk agent.Chunk) {
 		return
 	}
 	for _, delta := range b.extractor.Push(chunk.ArgumentsDelta) {
-		if delta.Text == "" {
+		if delta.Text == "" || delta.IssueIndex >= maxIssues {
 			continue
 		}
-		text := b.preview[delta.IssueIndex]
-		if text == nil {
-			text = new(strings.Builder)
-			b.preview[delta.IssueIndex] = text
-			b.emit.TextStart(delta.IssueIndex)
+		draft := b.preview[delta.IssueIndex]
+		if draft == nil {
+			draft = new(draftIssue)
+			b.preview[delta.IssueIndex] = draft
 		}
-		text.WriteString(delta.Text)
-		b.emit.TextDelta(delta.IssueIndex, delta.Text)
+		draft.bytes += len(delta.Text)
+		if draft.bytes > maxIssueRunes*utf8.UTFMax {
+			continue
+		}
+		text := draft.pending + delta.Text
+		complete := strings.TrimRightFunc(text, identifierRune)
+		draft.pending = text[len(complete):]
+		b.writePreview(delta.IssueIndex, draft, complete)
 	}
+}
+
+// An identifier may span model chunks. Hold the trailing run of characters
+// that can participate in the input redaction patterns until its boundary.
+func identifierRune(r rune) bool {
+	return r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' ||
+		strings.ContainsRune("._%+!@ -ſK", r)
+}
+
+func (b *streamBridge) writePreview(index int, draft *draftIssue, complete string) {
+	if complete == "" {
+		return
+	}
+	text := redact(complete)
+	if draft.text.Len() == 0 {
+		b.emit.TextStart(index)
+	}
+	draft.text.WriteString(text)
+	b.emit.TextDelta(index, text)
 }
 
 func (b *streamBridge) onEvent(event agent.Event) {
@@ -77,13 +108,20 @@ func (b *streamBridge) onEvent(event agent.Event) {
 		b.discardPreview()
 		b.extractor = nil
 		b.calls = make(map[int]streamCall)
-		b.preview = make(map[int]*strings.Builder)
+		b.preview = make(map[int]*draftIssue)
 		b.step++
 		b.stepID = "step-" + strconv.Itoa(b.step)
 		b.emit.StartStep(b.stepID, "正在推理与核对依据")
 	case agent.EventModel:
 		for _, index := range slices.Sorted(maps.Keys(b.preview)) {
-			b.emit.TextEnd(index)
+			draft := b.preview[index]
+			if draft.bytes <= maxIssueRunes*utf8.UTFMax {
+				b.writePreview(index, draft, draft.pending)
+			}
+			draft.pending = ""
+			if draft.text.Len() > 0 {
+				b.emit.TextEnd(index)
+			}
 		}
 		b.emit.FinishStep(b.stepID, event.Duration, event.Tokens, event.Code)
 	case agent.EventToolStart:
@@ -110,8 +148,8 @@ func (b *streamBridge) matchesResult(result Result) bool {
 		return false
 	}
 	for index, issue := range result.Issues {
-		text := b.preview[index]
-		if text == nil || text.String() != issue.Text {
+		draft := b.preview[index]
+		if draft == nil || draft.text.String() != issue.Text {
 			return false
 		}
 	}

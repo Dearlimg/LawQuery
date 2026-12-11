@@ -1,8 +1,10 @@
 package consultation
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 
 	"LawQuery/internal/dao/corpus"
@@ -20,5 +22,74 @@ func TestCaseCannotAloneSupportAnswered(t *testing.T) {
 	var rejected agent.Rejection
 	if !errors.As(err, &rejected) || rejected.Code != status.InvalidCitation {
 		t.Fatalf("unsupported case-only answer: %v", err)
+	}
+}
+
+func TestUndeliveredEvidenceCannotSupportAnswered(t *testing.T) {
+	state := newRunState(nil, corpus.Snapshot{})
+	state.byID["statute"] = corpus.Citation{
+		ID: "statute", DocumentType: corpus.DocumentStatute, Excerpt: strings.Repeat("\x01", 4096),
+	}
+	var calls int
+	model := modelFunc(func(_ context.Context, req agent.Request) (agent.Response, error) {
+		calls++
+		if calls == 1 {
+			return invoke("read", getEvidence, `{"id":"statute"}`), nil
+		}
+		if calls == 2 && req.Messages[len(req.Messages)-1].Content != `{"error":"tool_failed"}` {
+			t.Fatal("expected the oversized tool payload to be rejected")
+		}
+		return invoke("answer", submitAnswer, `{"issues":[{"status":"answered","text":"测试","citation_ids":["statute"]}]}`), nil
+	})
+	runner, err := agent.New(model, state.tools(), agent.DefaultLimits())
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := runner.Run(t.Context(), agent.Message{Role: agent.RoleUser, Content: "问题"}, nil, nil)
+	if result.StopReason != status.TerminalRejected || state.read["statute"] {
+		t.Fatalf("undelivered evidence accepted: %+v", result)
+	}
+}
+
+func TestContextCompactsOldSearchAndRetainsLatestEvidence(t *testing.T) {
+	source := &corpusFixture{found: []corpus.Citation{{
+		ID: "statute", Title: strings.Repeat("法", 600), Excerpt: "完整原文", DocumentType: corpus.DocumentStatute,
+	}}}
+	input := Input{Message: "如何处理合同纠纷？"}
+	limits := agent.DefaultLimits()
+	var fullCost, calls int
+	run := func(expectCompact bool) Result {
+		calls = 0
+		model := modelFunc(func(_ context.Context, req agent.Request) (agent.Response, error) {
+			calls++
+			switch calls {
+			case 1:
+				return invoke("search", searchStatutes, `{"query":"合同争议"}`), nil
+			case 2:
+				return invoke("read", getEvidence, `{"id":"statute"}`), nil
+			case 3:
+				fullCost = agent.EstimateRequest(req)
+				search, read := req.Messages[len(req.Messages)-3], req.Messages[len(req.Messages)-1]
+				if search.ToolCallID != "search" || read.ToolCallID != "read" || !strings.Contains(read.Content, "完整原文") {
+					t.Fatalf("tool history lost its call IDs or evidence: search=%q read=%q", search.ToolCallID, read.ToolCallID)
+				}
+				if strings.Contains(search.Content, `"compacted":true`) != expectCompact {
+					t.Fatalf("unexpected compacted state for search result, expect %t", expectCompact)
+				}
+				return invoke("answer", submitAnswer, `{"issues":[{"status":"answered","text":"测试","citation_ids":["statute"]}]}`), nil
+			default:
+				t.Fatal("unexpected model call")
+				return agent.Response{}, nil
+			}
+		})
+		result, _ := New(model, source, limits, nil).Run(t.Context(), input, nil)
+		return result
+	}
+	if result := run(false); result.StopReason != status.Completed {
+		t.Fatalf("unexpected probe result: %+v", result)
+	}
+	limits.Tokens = fullCost + 2*64 - 1
+	if result := run(true); result.StopReason != status.Completed {
+		t.Fatalf("compacted context did not complete: %+v", result)
 	}
 }

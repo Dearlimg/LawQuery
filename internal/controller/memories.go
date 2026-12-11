@@ -225,8 +225,10 @@ func (m *memories) loadContext(ctx context.Context, user int64, conv int64) ([]c
 	if err != nil {
 		return nil, err
 	}
-	facts := make([]consultation.Fact, 0, min(len(items), 12))
-	for _, item := range items[:min(len(items), 12)] {
+	const recallLimit = 12
+	facts := make([]consultation.Fact, 0, min(len(items), recallLimit))
+	for i := min(len(items), recallLimit) - 1; i >= 0; i-- {
+		item := items[i]
 		facts = append(facts, consultation.Fact{MessageID: item.MessageID, Text: item.Text})
 	}
 	return facts, nil
