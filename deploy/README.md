@@ -12,7 +12,7 @@
 
 2. 在共享实例创建专用的 `lawquery` MySQL 库、PostgreSQL 库及各自账号。确认 Redis DB 2 可用。PostgreSQL 先由管理员连接目标库安装 `CREATE EXTENSION IF NOT EXISTS vector;`，或授权迁移账号创建扩展。迁移账号拥有目标库的 DDL 权限。若单独配置运行账号，在 `lawquery-migrate` Secret 中提供两库的迁移用户与密码覆盖，再为运行账号授予 `schema_migrations` 的读取权限。Redis DB 编号只提供逻辑分区，共享实例密码由管理员提供。
 3. 参照 [Secret 模板](k8s/secret.example.yaml) 创建 `apps/lawquery-secret`。`DEEPSEEK_API_KEY` / `EMBEDDING_API_KEY` 与 blog 共用 `apps/deepseek-key` Secret 中的同名凭据（`deepseek_api_key` / `rag_embedding_key`）。
-4. 手动发布兜底脚本 `/root/deploy-lawquery-remote.sh`（链路：vet+test → 编译 → 离线镜像 → push registry → DB 备份 → flock + deploy.sh）保留在 natvps，仅在 GitHub Actions 不可用时手工执行。当前以 root 直跑 `k3s kubectl`；后续需要收紧权限时，可改用专用 SSH 用户并绑定 [rbac.yaml](k8s/rbac.yaml) 的 `lawquery-deployer` 身份。
+4. 手动发布兜底脚本 `/root/deploy-lawquery-remote.sh`（链路：vet+test → 编译 → 离线镜像 → push registry → flock + deploy.sh）保留在 natvps，仅在 GitHub Actions 不可用时手工执行。当前以 root 直跑 `k3s kubectl`；后续需要收紧权限时，可改用专用 SSH 用户并绑定 [rbac.yaml](k8s/rbac.yaml) 的 `lawquery-deployer` 身份。
 5. 在 GitHub 仓库 `Dearlimg/LawQuery` 配置 Environment `k3s`：
    - vars：`DEPLOY_HOST=<deploy-host>`、`DEPLOY_PORT=<deploy-ssh-port>`、`DEPLOY_USER=root`
    - secrets：`DEPLOY_SSH_KEY`（部署私钥，公钥已加入部署机的 authorized_keys）、`DEPLOY_KNOWN_HOSTS`（`ssh-keyscan -p <deploy-ssh-port> <deploy-host>` 输出）
@@ -20,7 +20,7 @@
 
 ## 发布与访问
 
-CI/CD 一条龙：推送 `master` 到 GitHub 自动触发 `release.yml`——verify（质量门禁）在 GitHub 托管 runner 上执行，通过后 deploy job 接力发布；workflow_dispatch 仅作手动重跑入口。**deploy job 跑在 aliyun 自托管 runner（标签 `deploy-aliyun`）**：GitHub 托管 runner 在海外，实测无法直连国内 NAT VPS 入站端口（2026-12-10），故由 aliyun runner 把源码 tar 到 natvps 并触发 `/root/deploy-lawquery-remote.sh`（vet/test → 宿主机编译 → Dockerfile.prebuilt 离线镜像 → push registry → DB 备份 → deploy.sh 按 digest）。runner 以 `gha` 用户经 systemd 服务 `gha-runner-lawquery` 常驻 /opt/actions-runner。以下手动发布命令需要在 natvps 上执行，才能共用发布锁。
+CI/CD 一条龙：推送 `master` 到 GitHub 自动触发 `release.yml`——verify（质量门禁）在 GitHub 托管 runner 上执行，通过后 deploy job 接力发布；workflow_dispatch 仅作手动重跑入口。**deploy job 跑在 aliyun 自托管 runner（标签 `deploy-aliyun`）**：GitHub 托管 runner 在海外，实测无法直连国内 NAT VPS 入站端口（2026-12-10），故由 aliyun runner 把源码 tar 到 natvps 并触发 `/root/deploy-lawquery-remote.sh`（vet/test → 宿主机编译 → Dockerfile.prebuilt 离线镜像 → push registry → deploy.sh 按 digest）。runner 以 `gha` 用户经 systemd 服务 `gha-runner-lawquery` 常驻 /opt/actions-runner。以下手动发布命令需要在 natvps 上执行，才能共用发布锁。
 
 ```sh
 flock -w 30 "$HOME/.lawquery-deploy.lock" \
@@ -41,4 +41,11 @@ kubectl -n apps rollout undo deployment/lawquery
 kubectl -n apps rollout status deployment/lawquery
 ```
 
-应用回滚保留数据库版本。需要回退数据结构时，以数据库备份和独立恢复流程处理。
+应用回滚保留数据库版本。需要回退数据结构时，以数据库备份和独立恢复流程处理。发版流程自 2026-12-11 起不再自动备份数据库（ds_ 数据集入库后全量 dump 达 844M，`kubectl exec` 长流式传输不稳定曾致发版中断）。需要备份时在 natvps 手动执行：
+
+```sh
+MY_PASS="$(k3s kubectl get secret lawquery-secret -n apps -o jsonpath='{.data.MYSQL_PASSWORD}' | base64 -d)"
+k3s kubectl exec -n infra deploy/mysql -- sh -c \
+  "MYSQL_PWD='$MY_PASS' mysqldump -u lawquery --single-transaction --databases lawquery | gzip > /tmp/lawquery-manual.sql.gz"
+k3s kubectl exec -n infra deploy/mysql -- cat /tmp/lawquery-manual.sql.gz > /root/lawquery-manual-mysql.sql.gz
+```
