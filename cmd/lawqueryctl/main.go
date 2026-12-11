@@ -37,9 +37,13 @@ func run(ctx context.Context, args []string) error {
 		return nil
 	case slices.Equal(args, []string{"model", "smoke"}):
 		return smokeModel(ctx)
+	case slices.Equal(args, []string{"stream", "probe"}):
+		return streamProbe(ctx, false)
+	case slices.Equal(args, []string{"stream", "probe", "live"}):
+		return streamProbe(ctx, true)
 	case len(args) > 0 && args[0] == "corpus":
 		return corpusCommand(ctx, args[1:])
 	default:
-		return errors.New("usage: lawqueryctl migrate up | lawqueryctl model smoke | lawqueryctl corpus validate|import|publish|rollback|query")
+		return errors.New("usage: lawqueryctl migrate up | model smoke | stream probe [live] | corpus validate|import|publish|rollback|query")
 	}
 }

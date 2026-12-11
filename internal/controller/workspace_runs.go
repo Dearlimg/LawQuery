@@ -174,6 +174,14 @@ func (h *workspaceHTTP) execute(
 	ctx = workspace.WithUsageScope(ctx, subject)
 	ctx = consultation.WithPreparedRun(ctx, prepared)
 	if stream {
+		// 事件流同步写出：execute 仍在调用栈内，单 goroutine 写 ResponseWriter 安全。
+		if eventSvc, ok := h.service.(eventConsultant); ok {
+			emitter := consultation.NewEmitter("", func(seq int64, part consultation.Part) {
+				writeConsultationPart(c, seq, part)
+			})
+			result, code := eventSvc.RunWithEvents(ctx, input, history, emitter)
+			return workspace.Outcome{Code: code, Result: result}
+		}
 		if progressive, ok := h.service.(progressConsultant); ok {
 			result, code := progressive.RunWithProgress(ctx, input, history, func(stage consultation.Progress) {
 				writeConsultationProgress(c, stage)

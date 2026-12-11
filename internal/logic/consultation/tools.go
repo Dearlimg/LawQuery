@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
+	"time"
 
 	"LawQuery/internal/dao/corpus"
 	"LawQuery/internal/logic/agent"
@@ -31,13 +33,20 @@ type runState struct {
 	order        []string
 	mathFacts    map[string]calculationFact
 	calculations map[string]calculation
+	emit         *Emitter
+	querySeq     int
 }
 
-func newRunState(source Corpus, snapshot corpus.Snapshot) *runState {
+func newRunState(source Corpus, snapshot corpus.Snapshot, emit ...*Emitter) *runState {
+	var sink *Emitter
+	if len(emit) > 0 {
+		sink = emit[0]
+	}
 	return &runState{
 		source: source, snapshot: snapshot, byQuery: make(map[string][]corpus.Citation),
 		byID: make(map[string]corpus.Citation), read: make(map[string]bool), order: []string{},
 		mathFacts: make(map[string]calculationFact), calculations: make(map[string]calculation),
+		emit: sink,
 	}
 }
 
@@ -118,6 +127,13 @@ func (s *runState) search(ctx context.Context, args json.RawMessage) (json.RawMe
 		return nil, agent.Rejection{Code: status.InvalidArguments}
 	}
 	queryKey := input.ApplicableDate + "\n" + keyword
+	started := time.Now()
+	queryID := ""
+	if s.emit != nil && s.emit.Enabled() {
+		s.querySeq++
+		queryID = "q-" + strconv.Itoa(s.querySeq)
+		s.emit.RetrievalStart(queryID, keyword)
+	}
 	matches, exists := s.byQuery[queryKey]
 	if !exists && s.snapshot.ID != "" {
 		found, err := s.source.Find(ctx, s.snapshot, corpus.Query{Keyword: keyword, ApplicableDate: input.ApplicableDate})
@@ -133,10 +149,16 @@ func (s *runState) search(ctx context.Context, args json.RawMessage) (json.RawMe
 		if _, prior := s.byID[source.ID]; !prior {
 			s.byID[source.ID] = source
 			s.order = append(s.order, source.ID)
+			if s.emit != nil && s.emit.Enabled() {
+				s.emit.SourceDocument(HitsFrom([]corpus.Citation{source})[0])
+			}
 		}
 		candidates = append(candidates, candidate{
 			ID: source.ID, Title: source.Title, Article: source.Article, DocumentType: source.DocumentType,
 		})
+	}
+	if queryID != "" {
+		s.emit.RetrievalSummary(queryID, HitsFrom(matches), time.Since(started))
 	}
 	return json.Marshal(candidates)
 }

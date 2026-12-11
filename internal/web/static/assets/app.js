@@ -417,31 +417,404 @@ function renderResult(turn, result) {
   }
 }
 
-async function readConsultationStream(body, onEvent) {
+// 帧解析同时支持两种通道：
+//   - 旧协议：`event: progress|issue|result` + `data: {json}`
+//   - 新协议：`id: <seq>` + `data: {"type":...}` typed part，末尾 `data: [DONE]`
+// id 交给 StreamView 做去重与断线续流游标；[DONE] 只是结束哨兵，
+// 真正的终态由 finish part 给出，result 帧仍作为 api() 的响应信封返回。
+async function readConsultationStream(body, onEvent, onPart) {
   const reader = body.pipeThrough(new TextDecoderStream()).getReader();
   let pending = '';
+  let envelope = null;
   try {
     while (true) {
       const { value, done } = await reader.read();
-      if (done) throw new Error('Consultation stream ended before the result');
+      if (done) {
+        if (envelope) return envelope;
+        throw new Error('Consultation stream ended before the result');
+      }
       pending += value;
       const frames = pending.split(/\r?\n\r?\n/);
       pending = frames.pop();
       for (const frame of frames) {
-        let event = '';
+        let event = '', id = '';
         const data = [];
         for (const line of frame.split(/\r?\n/)) {
           if (line.startsWith('event:')) event = line.slice(6).trimStart();
+          if (line.startsWith('id:')) id = line.slice(3).trim();
           if (line.startsWith('data:')) data.push(line.slice(5).replace(/^ /, ''));
         }
         if (!data.length) continue;
-        if (event === 'result') return JSON.parse(data.join('\n'));
-        if (event === 'progress' || event === 'issue') onEvent(event, JSON.parse(data.join('\n')));
+        const payload = data.join('\n');
+        if (payload === '[DONE]') {
+          if (envelope) return envelope;
+          continue;
+        }
+        if (event === 'result') {
+          envelope = JSON.parse(payload);
+          continue;
+        }
+        if (id && onPart) {
+          let part;
+          try { part = JSON.parse(payload); } catch { continue; }
+          onPart(Number(id), part);
+          continue;
+        }
+        if (event === 'progress' || event === 'issue') onEvent(event, JSON.parse(payload));
       }
     }
   } finally {
     await reader.cancel().catch(() => {});
     reader.releaseLock();
+  }
+}
+
+const toolLabels = {
+  search_statutes: '检索审核资料',
+  get_evidence: '查阅引用原文',
+  calculate_values: '计算期限与金额',
+  submit_answer: '整理最终答复',
+};
+const streamModes = { live: 'live', degraded: 'degraded', replay: 'replay' };
+const typingDelay = 18;
+const typingBurst = 4;
+
+function nearLatest() {
+  return stage.scrollHeight - stage.scrollTop - stage.clientHeight < 140;
+}
+
+function maybeScroll() {
+  if (nearLatest()) scrollLatest();
+}
+
+// StreamView 是事件驱动的流式渲染状态机：
+// 按 typed part 的类型分区渲染，答案 delta 进打字机队列逐片段显示，
+// 用单调 id 去重并记录续流游标，finish 是唯一完成态。
+class StreamView {
+  constructor(turn) {
+    this.turn = turn;
+    this.content = turn.content;
+    this.lastID = 0;
+    this.gaps = 0;
+    this.seen = new Set();
+    this.usedParts = false;
+    this.mode = streamModes.live;
+    this.finished = false;
+    this.failed = false;
+    this.tools = new Map();
+    this.retrievals = new Map();
+    this.answers = new Map();
+    this.steps = new Map();
+    this.statusRows = [];
+    this.cards = new Map();
+    this.citations = [];
+    this.sources = [];
+    this.queue = [];
+    this.typing = false;
+    this.reasoningNode = null;
+    this.reasoningBody = null;
+    // 必须在 renderHeader 之后挂载：renderHeader 会 replaceChildren 清空内容。
+    this.timeline = element('div', 'stream-timeline');
+    this.content.append(this.timeline);
+  }
+
+  accept(id, part) {
+    if (!part || typeof part.type !== 'string' || !Number.isFinite(id)) return;
+    if (this.seen.has(id) || id <= this.lastID) return;
+    if (id > this.lastID + 1) this.gaps++;
+    this.seen.add(id);
+    this.lastID = id;
+    this.usedParts = true;
+    switch (part.type) {
+      case 'start': this.onStart(part); break;
+      case 'status': this.onStatus(part); break;
+      case 'reasoning-start': this.onReasoningStart(); break;
+      case 'reasoning-delta': this.onReasoningDelta(part); break;
+      case 'reasoning-end': this.onReasoningEnd(); break;
+      case 'start-step': this.onStep(part, false); break;
+      case 'finish-step': this.onStep(part, true); break;
+      case 'tool-input-start': this.onToolStart(part); break;
+      case 'tool-input-delta': this.onToolDelta(part); break;
+      case 'tool-input-available': this.onToolAvailable(part); break;
+      case 'tool-output-available': this.onToolResult(part); break;
+      case 'retrieval-start': this.onRetrievalStart(part); break;
+      case 'source-document': this.onSource(part); break;
+      case 'retrieval-summary': this.onRetrievalSummary(part); break;
+      case 'text-start': this.onTextStart(part); break;
+      case 'text-delta': this.onTextDelta(part); break;
+      case 'text-end': this.onTextEnd(part); break;
+      case 'issue-meta': this.onIssueMeta(part); break;
+      case 'citation': this.onCitation(part); break;
+      case 'error': this.onError(part); break;
+      case 'finish': this.onFinish(); break;
+      default: break;
+    }
+  }
+
+  onStart(part) {
+    if (part.mode) this.mode = part.mode;
+    if (part.replay) this.mode = streamModes.replay;
+    if (part.label) renderProgress(this.turn, part.label);
+  }
+
+  onStatus(part) {
+    if (!part.label) return;
+    renderProgress(this.turn, part.label);
+    const row = element('div', 'stream-status');
+    row.append(element('span', 'stream-status-dot'), element('span', '', part.label));
+    this.timeline.append(row);
+    if (this.statusRows.length) this.statusRows[this.statusRows.length - 1].classList.add('is-done');
+    this.statusRows.push(row);
+    maybeScroll();
+  }
+
+  onReasoningStart() {
+    if (this.reasoningNode) return;
+    const details = element('details', 'stream-reasoning');
+    const summary = element('summary');
+    summary.append(icon('info'), element('span', '', '思考摘要'), element('span', 'stream-hint', '可展开'));
+    const body = element('div', 'stream-reasoning-body');
+    details.append(summary, body);
+    this.timeline.append(details);
+    this.reasoningNode = details;
+    this.reasoningBody = body;
+  }
+
+  onReasoningDelta(part) {
+    this.onReasoningStart();
+    if (part.delta) this.reasoningBody.append(document.createTextNode(part.delta));
+  }
+
+  onReasoningEnd() {
+    if (this.reasoningNode) this.reasoningNode.classList.add('is-done');
+  }
+
+  onStep(part, done) {
+    const id = part.stepId || 'step';
+    let node = this.steps.get(id);
+    if (!node) {
+      node = element('div', 'stream-step');
+      node.append(element('span', 'stream-step-dot'), element('span', '', part.label || '推理中'));
+      this.timeline.append(node);
+      this.steps.set(id, node);
+    }
+    if (done) node.classList.add('is-done');
+  }
+
+  onToolStart(part) {
+    const id = part.toolCallId || 'tool';
+    const card = element('div', 'stream-tool');
+    const head = element('div', 'stream-tool-head');
+    head.append(icon('chevron'),
+      element('span', 'stream-tool-name', toolLabels[part.toolName] || part.toolName || '工具调用'),
+      element('span', 'stream-tool-state', '执行中'));
+    const args = element('div', 'stream-tool-args');
+    card.append(head, args);
+    this.timeline.append(card);
+    this.tools.set(id, { card, head, args, chunks: '', toolName: part.toolName });
+    maybeScroll();
+  }
+
+  ensureTool(part) {
+    let tool = this.tools.get(part.toolCallId);
+    if (!tool) {
+      this.onToolStart({ toolCallId: part.toolCallId, toolName: part.toolName });
+      tool = this.tools.get(part.toolCallId);
+    }
+    return tool;
+  }
+
+  onToolDelta(part) {
+    const tool = this.tools.get(part.toolCallId);
+    if (!tool || !part.delta) return;
+    // submit_answer 的参数里就是答案正文，交给回答区逐字显示，不在工具区回显。
+    if (tool.toolName === 'submit_answer') return;
+    tool.chunks += part.delta;
+    tool.args.textContent = tool.chunks.length > 48 ? tool.chunks.slice(0, 48) + '…' : tool.chunks;
+  }
+
+  onToolAvailable(part) {
+    const tool = this.tools.get(part.toolCallId);
+    if (!tool) return;
+    tool.head.querySelector('.stream-tool-state').textContent = '参数已就绪';
+  }
+
+  onToolResult(part) {
+    const tool = this.ensureTool(part);
+    if (!tool) return;
+    const failed = part.state === 'failed';
+    tool.head.querySelector('.stream-tool-state').textContent = failed
+      ? `失败${part.code ? ` · ${part.code}` : ''}` : '完成';
+    tool.card.classList.toggle('is-failed', failed);
+    tool.card.classList.add('is-done');
+    maybeScroll();
+  }
+
+  onRetrievalStart(part) {
+    const id = part.queryId || 'query';
+    const card = element('div', 'stream-retrieval');
+    card.append(element('div', 'stream-block-title', '检索审核资料'));
+    if (part.query) card.append(element('p', 'stream-query', part.query));
+    const hits = element('div', 'stream-hits');
+    card.append(hits);
+    this.timeline.append(card);
+    this.retrievals.set(id, { card, hits });
+    maybeScroll();
+  }
+
+  onSource(part) {
+    let entry = null;
+    for (const value of this.retrievals.values()) {
+      if (!value.card.classList.contains('is-done')) entry = value;
+    }
+    const target = entry ? entry.hits : this.timeline;
+    const chip = element('span', 'stream-source');
+    chip.append(element('span', 'stream-source-index', String(this.sources.length)),
+      element('span', '', [part.title, part.article].filter(Boolean).join(' · ') || part.sourceId || ''));
+    target.append(chip);
+    this.sources.push(part);
+    maybeScroll();
+  }
+
+  onRetrievalSummary(part) {
+    const entry = this.retrievals.get(part.queryId);
+    if (!entry) return;
+    entry.card.classList.add('is-done');
+    entry.card.append(element('p', 'stream-summary',
+      `命中 ${part.hits ? part.hits.length : 0} 条依据 · ${part.durationMs || 0}ms`));
+  }
+
+  onTextStart(part) {
+    const index = Number.isInteger(part.issueIndex) ? part.issueIndex : 0;
+    if (this.answers.has(index)) return;
+    const block = element('div', 'stream-answer');
+    const body = element('div', 'issue-text');
+    block.append(body);
+    this.timeline.append(block);
+    this.answers.set(index, { block, body, text: '', citationIds: [] });
+    maybeScroll();
+  }
+
+  onTextDelta(part) {
+    const index = Number.isInteger(part.issueIndex) ? part.issueIndex : 0;
+    this.onTextStart(part);
+    const answer = this.answers.get(index);
+    if (!answer || !part.delta) return;
+    this.queue.push({ answer, delta: part.delta });
+    this.schedule();
+  }
+
+  onTextEnd(part) {
+    const answer = this.answers.get(Number.isInteger(part.issueIndex) ? part.issueIndex : 0);
+    if (answer) answer.block.classList.add('is-done');
+  }
+
+  onIssueMeta(part) {
+    const answer = this.answers.get(Number.isInteger(part.issueIndex) ? part.issueIndex : 0);
+    if (!answer) return;
+    answer.citationIds = part.citationIds || [];
+    const label = issueLabels.get(part.code);
+    if (label && !answer.block.querySelector('.issue-title')) {
+      answer.block.prepend(element('h3', 'issue-title', label));
+    }
+  }
+
+  onCitation(part) {
+    this.citations = part.citations || [];
+    this.cards = new Map();
+    for (const citation of this.citations) {
+      if (citation.id && !this.cards.has(citation.id)) {
+        this.cards.set(citation.id, citationCard(citation, this.cards.size + 1));
+      }
+    }
+    const box = element('div', 'citations');
+    box.append(element('h3', '', '引用依据'));
+    for (const { card } of this.cards.values()) box.append(card);
+    if (part.verifiedOn) box.append(element('small', '', `资料核验日期 ${part.verifiedOn}`));
+    this.timeline.append(box);
+    for (const answer of this.answers.values()) {
+      const refs = element('div', 'inline-citations');
+      for (const id of new Set(answer.citationIds)) {
+        const reference = this.cards.get(id);
+        if (!reference) continue;
+        const jump = element('button', 'citation-jump', reference.number);
+        jump.type = 'button';
+        jump.setAttribute('aria-label', `查看引用 ${reference.number}`);
+        jump.addEventListener('click', () => {
+          reference.card.open = true;
+          reference.summary.focus({ preventScroll: true });
+          reference.card.scrollIntoView({ block: 'nearest', behavior: reducedMotion.matches ? 'instant' : 'smooth' });
+        });
+        refs.append(jump);
+      }
+      if (refs.childElementCount) answer.block.append(refs);
+    }
+    maybeScroll();
+  }
+
+  onError(part) {
+    const bar = element('div', 'stream-error', part.message || part.code || '本轮出现错误');
+    this.timeline.append(bar);
+    if (part.fatal) this.failed = true;
+    maybeScroll();
+  }
+
+  onFinish() {
+    if (this.finished) return;
+    this.flush();
+    this.finished = true;
+    for (const answer of this.answers.values()) {
+      const formatted = issueBody(answer.text);
+      answer.body.replaceChildren(...Array.from(formatted.childNodes));
+      answer.block.classList.add('is-done');
+    }
+    const orb = this.turn.header?.querySelector('.loading-orb');
+    if (orb) orb.remove();
+    renderProgress(this.turn, this.failed ? '已中断' : '已完成');
+    maybeScroll();
+  }
+
+  appendText(answer, delta) {
+    answer.text += delta;
+    answer.body.append(document.createTextNode(delta));
+  }
+
+  flush() {
+    while (this.queue.length) {
+      const item = this.queue.shift();
+      this.appendText(item.answer, item.delta);
+    }
+  }
+
+  schedule() {
+    if (this.typing) return;
+    this.typing = true;
+    const instant = reducedMotion.matches || this.mode !== streamModes.live;
+    const step = () => {
+      if (!this.queue.length) {
+        this.typing = false;
+        return;
+      }
+      const burst = instant ? this.queue.length : (this.queue.length > 12 ? typingBurst : 1);
+      for (let i = 0; i < burst && this.queue.length; i++) {
+        const item = this.queue.shift();
+        this.appendText(item.answer, item.delta);
+      }
+      maybeScroll();
+      setTimeout(step, instant ? 0 : typingDelay);
+    };
+    step();
+  }
+
+  // 返回是否走了新协议；false 时 submit 回退到旧的 renderResult 整块渲染。
+  finalize(result) {
+    this.flush();
+    if (!this.usedParts) return false;
+    if (!this.citations.length && result && result.citations && result.citations.length) {
+      this.onCitation({ citations: result.citations, verifiedOn: result.verified_on });
+    }
+    if (!this.finished) this.onFinish();
+    return true;
   }
 }
 
@@ -569,8 +942,8 @@ logout.addEventListener('click', () => void accountAction(async () => {
   accountDialog.close();
 }));
 
-async function api(path, method = 'GET', input, key, onEvent) {
-  const headers = { Accept: onEvent ? 'text/event-stream' : 'application/json' };
+async function api(path, method = 'GET', input, key, onEvent, onPart, extraHeaders = {}) {
+  const headers = { Accept: onEvent ? 'text/event-stream' : 'application/json', ...extraHeaders };
   if (method !== 'GET') {
     const session = await api(auth + '/session');
     if (accountMode && session.data?.mode === 'visitor') {
@@ -598,7 +971,7 @@ async function api(path, method = 'GET', input, key, onEvent) {
   });
   const contentType = response.headers.get('Content-Type')?.split(';')[0];
   const envelope = onEvent && contentType === 'text/event-stream'
-    ? await readConsultationStream(response.body, onEvent)
+    ? await readConsultationStream(response.body, onEvent, onPart)
     : await response.json();
   if (typeof envelope?.code !== 'string') throw new Error('Unexpected API response');
   return { code: envelope.code, data: envelope.data, status: response.status };
@@ -798,6 +1171,42 @@ function appendRetry(request, { replay = false, reconnect = false } = {}) {
   request.turn.content.append(button);
 }
 
+async function finishRequest(request, view, code, data) {
+  const { turn, input } = request;
+  if (code === 'auth_required') {
+    if (input.message) message.value = input.message;
+    return;
+  }
+  if (resultAvailable(data)) {
+    // 走了 typed part 协议时不能调用 renderResult：它的 replaceChildren
+    // 会把逐字渲染出来的时间线一把清掉，正是「一次性刷新」的最后一刀。
+    if (!view.finalize(data)) renderResult(turn, data);
+    if (accountMode && data.conversation_id) {
+      selectedID = data.conversation_id;
+      byId('open-memories').hidden = false;
+      const refresh = [loadHistory()];
+      if (input.mode !== routes.source) {
+        refresh.push(accountRequest(accounts + '/' + encodeURIComponent(selectedID)).then((stored) => {
+          addMemoryAction(turn, stored.turns.find(({ result }) => result?.run_id === data.run_id));
+        }));
+      }
+      const settled = await Promise.allSettled(refresh);
+      if (settled.some((result) => result.status === 'rejected')) showNotice('暂时无法刷新账户记录。');
+    }
+    if (code !== codes.ok || isCancelled(data)) appendRetry(request);
+    announce(isCancelled(data) ? '已停止本次请求。' : '本次结果已返回。');
+    return;
+  }
+
+  renderHeader(turn);
+  const feedback = errorMessages.get(code) || '暂时无法获取结果，请重试。';
+  turn.content.append(element('p', 'response-text', feedback));
+  if (code !== codes.badRequest && code !== codes.tooLarge) {
+    appendRetry(request, { replay: code !== codes.keyConflict, reconnect: code === codes.notFound });
+  }
+  announce(feedback);
+}
+
 async function submit(input, key = createKey(), previousTurn = null) {
   if (active || syncing || accountBusy || !ready) return;
   if (accountMode && selectedID && !input.conversation_id) input = { ...input, conversation_id: selectedID };
@@ -806,58 +1215,45 @@ async function submit(input, key = createKey(), previousTurn = null) {
   const request = { input, key, turn, action, admitted: false, cancelling: false };
   active = request;
   renderHeader(turn, action, true);
+  const view = new StreamView(turn);
+  const onEvent = (event, payload) => {
+    if (request.cancelling) return;
+    if (event === 'progress' && Object.hasOwn(progressLabels, payload.stage)) {
+      request.admitted = true;
+      syncControls();
+      request.action = input.mode === routes.source && payload.stage === 'searching'
+        ? '正在查找原文'
+        : progressLabels[payload.stage];
+      renderProgress(turn, request.action);
+    }
+    // 新协议下 issue 帧是冗余的：答案已由 text-delta 逐字渲染。
+    if (event === 'issue' && !view.usedParts && payload.status !== codes.cancelled) {
+      turn.content.append(renderIssue(payload, new Map()));
+      maybeScroll();
+    }
+  };
+  const onPart = (id, part) => {
+    if (!request.cancelling) view.accept(id, part);
+  };
   announce(`${action}。`);
   showNotice();
   syncControls();
   scrollLatest();
 
   try {
-    const { code, data } = await api(paths.consultations, 'POST', input, key, (event, payload) => {
-      if (request.cancelling) return;
-      if (event === 'progress' && Object.hasOwn(progressLabels, payload.stage)) {
-        request.admitted = true;
-        syncControls();
-        request.action = input.mode === routes.source && payload.stage === 'searching'
-          ? '正在查找原文'
-          : progressLabels[payload.stage];
-        renderProgress(turn, request.action);
+    let outcome;
+    try {
+      outcome = await api(paths.consultations, 'POST', input, key, onEvent, onPart);
+    } catch (error) {
+      // 断线续流：同一幂等键 + Last-Event-ID 增量补发，只尝试一次，不重跑咨询。
+      if (view.lastID > 0) {
+        outcome = await api(paths.consultations, 'POST', input, key, onEvent, onPart,
+          { 'Last-Event-ID': String(view.lastID) });
+      } else {
+        throw error;
       }
-      if (event === 'issue' && payload.status !== codes.cancelled) {
-        const nearLatest = stage.scrollHeight - stage.scrollTop - stage.clientHeight < 100;
-        turn.content.append(renderIssue(payload, new Map()));
-        if (nearLatest) scrollLatest();
-      }
-    });
-    if (code === 'auth_required') {
-      if (input.message) message.value = input.message;
-      return;
     }
-    if (resultAvailable(data)) {
-      renderResult(turn, data);
-      if (accountMode && data.conversation_id) {
-        selectedID = data.conversation_id;
-        byId('open-memories').hidden = false;
-        const refresh = [loadHistory()];
-        if (input.mode !== routes.source) {
-          refresh.push(accountRequest(accounts + '/' + encodeURIComponent(selectedID)).then((stored) => {
-            addMemoryAction(turn, stored.turns.find(({ result }) => result?.run_id === data.run_id));
-          }));
-        }
-        const settled = await Promise.allSettled(refresh);
-        if (settled.some((result) => result.status === 'rejected')) showNotice('暂时无法刷新账户记录。');
-      }
-      if (code !== codes.ok || isCancelled(data)) appendRetry(request);
-      announce(isCancelled(data) ? '已停止本次请求。' : '本次结果已返回。');
-      return;
-    }
-
-    renderHeader(turn);
-    const feedback = errorMessages.get(code) || '暂时无法获取结果，请重试。';
-    turn.content.append(element('p', 'response-text', feedback));
-    if (code !== codes.badRequest && code !== codes.tooLarge) {
-      appendRetry(request, { replay: code !== codes.keyConflict, reconnect: code === codes.notFound });
-    }
-    announce(feedback);
+    await finishRequest(request, view, outcome.code, outcome.data);
   } catch {
     const feedback = '连接中断，暂时无法确认结果。请重试这条请求。';
     renderHeader(turn);

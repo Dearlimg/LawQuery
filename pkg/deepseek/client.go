@@ -16,19 +16,21 @@ import (
 const maxResponseBytes = 1 << 20
 
 type Client struct {
-	endpoint string
-	key      string
-	model    string
-	http     *http.Client
+	endpoint   string
+	key        string
+	model      string
+	http       *http.Client
+	streamHTTP *http.Client
 }
 
 func New(endpoint, key, model string, timeout time.Duration) *Client {
+	checkRedirect := func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	return &Client{
 		endpoint: endpoint, key: key, model: model,
-		http: &http.Client{
-			Timeout:       timeout,
-			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-		},
+		http: &http.Client{Timeout: timeout, CheckRedirect: checkRedirect},
+		// 流式请求的超时由调用方 ctx 的 deadline 约束（agent.Limits.Timeout）。
+		// 这里不设 Timeout，否则长输出会在流中途被掐断。
+		streamHTTP: &http.Client{CheckRedirect: checkRedirect},
 	}
 }
 

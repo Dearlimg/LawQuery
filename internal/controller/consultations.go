@@ -80,6 +80,7 @@ type runRecord struct {
 	Done       bool
 	Code       status.Code
 	Result     consultation.Result
+	Stream     *streamLog // 事件日志，供 Last-Event-ID 断线续流
 }
 
 type conversationView struct {
@@ -222,6 +223,7 @@ func (h *conversations) submit(c *gin.Context) {
 	digestInput, _ := json.Marshal(input)
 	digest := sha256.Sum256(digestInput)
 	stream := wantsConsultationStream(c.Request)
+	lastID := lastEventID(c)
 
 	now := time.Now()
 	id := visitorID(c)
@@ -237,6 +239,13 @@ func (h *conversations) submit(c *gin.Context) {
 	if existing := value.ByKey[key]; existing != nil {
 		code, result := replay(existing, digest)
 		h.Unlock()
+		// 断线重连：带 Last-Event-ID 时从事件日志增量补发；
+		// run 仍在进行也能挂住连接等待后续 part，不会重跑咨询。
+		if stream && lastID > 0 && existing.Stream != nil {
+			startConsultationStream(c)
+			serveConsultationStream(c, existing.Stream, lastID, nil, nil)
+			return
+		}
 		if stream && result != nil {
 			startConsultationStream(c)
 			writeConsultationResult(c, code, *result)
@@ -281,6 +290,47 @@ func (h *conversations) submit(c *gin.Context) {
 		startConsultationStream(c)
 		writeConsultationProgress(c, consultation.ProgressAccepted)
 	}
+
+	// 新路径：服务支持事件流时，Run 在后台执行，emitter 只写事件日志；
+	// 主 goroutine 统一从日志读帧并写 SSE，因此断线重连可以增量补发，
+	// 也不会出现多个 goroutine 同时写 gin.ResponseWriter。
+	if eventSvc, ok := h.service.(eventConsultant); ok && stream {
+		log := newStreamLog()
+		h.Lock()
+		entry.Stream = log
+		h.Unlock()
+		emitter := consultation.NewEmitter("", func(seq int64, part consultation.Part) {
+			log.Append(seq, part)
+		})
+		doneCh := make(chan streamOutcome, 1)
+		go func() {
+			r, cd := eventSvc.RunWithEvents(ctx, input, history, emitter)
+			r.ConversationID = id
+			doneCh <- streamOutcome{code: cd, result: r}
+		}()
+		onDone := func(out streamOutcome) streamOutcome {
+			h.Lock()
+			defer h.Unlock()
+			if entry.Cancelling && out.result.Status != status.Cancelled {
+				out.result = out.result.AsCancelled()
+				out.code = status.OK
+			}
+			entry.Result, entry.Code, entry.Done = out.result, out.code, true
+			value.Active = nil
+			value.Seen = time.Now()
+			if h.sessions[id] == value {
+				value.Turns = append(value.Turns, consultation.Turn{Message: input.Display(), Result: out.result})
+				if len(value.Turns) > maxVisibleTurns {
+					value.Turns = append([]consultation.Turn{}, value.Turns[len(value.Turns)-maxVisibleTurns:]...)
+				}
+			}
+			return out
+		}
+		serveConsultationStream(c, log, 0, doneCh, onDone)
+		return
+	}
+
+	// 旧路径：无事件能力的服务（含测试替身），行为完全不变。
 	progressive, supportsProgress := h.service.(progressConsultant)
 	if stream && supportsProgress {
 		result, code = progressive.RunWithProgress(ctx, input, history, func(stage consultation.Progress) {

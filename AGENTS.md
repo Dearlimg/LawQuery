@@ -5,7 +5,7 @@
 LawQuery 是面向中国大陆劳动争议和民事合同纠纷的毕业设计。Go/Gin 单体提供同源助手页面、匿名咨询、查原文、停止与重试。模型通过本轮审核资料生成带引用答复。下一阶段范围以开发排期为准，开题报告暂缓。
 
 - 需求与设计见 [PRD](docs/PRD/LawQuery-PRD.md)、[技术设计](docs/superpowers/specs/2026-12-09-lawquery-technical-design.md) 和 [开发排期](docs/superpowers/plans/2026-12-09-lawquery-development-schedule.md)。
-- `cmd/lawquery` 启动 HTTP 服务并嵌入 `internal/web` 的 HTML/CSS/JS。`cmd/lawqueryctl` 提供 `migrate up` 和 `model smoke`。Agent 循环在 `internal/logic/agent`，咨询编排在 `internal/logic/consultation`，DeepSeek 协议适配在 `pkg/deepseek`。
+- `cmd/lawquery` 启动 HTTP 服务并嵌入 `internal/web` 的 HTML/CSS/JS。`cmd/lawqueryctl` 提供 `migrate up`、`model smoke`、`stream probe` 和 `stream probe live`（后者需环境变量 `DEEPSEEK_API_KEY`）。Agent 循环在 `internal/logic/agent`，咨询编排在 `internal/logic/consultation`，DeepSeek 协议适配在 `pkg/deepseek`。
 - MySQL 保存业务数据和审核原文，PostgreSQL + pgvector 保存按快照封存的向量索引，Redis 保留依赖探针。当前匿名会话、限流和请求重放有界地保存在单进程内。版本化 SQL 在 `migrations/`，HTTP 契约在 [api/openapi.yaml](api/openapi.yaml)。
 - 本地命令见 [README.md](README.md)，共享集群的初始化、发布和回滚见 [deploy/README.md](deploy/README.md)。
 
@@ -38,6 +38,12 @@ LawQuery 是面向中国大陆劳动争议和民事合同纠纷的毕业设计�
 | aliyun 直连 GitHub release CDN 下载 runner 包 | 实测 18 KB/s（api.github.com 0.4s 只是延迟好，带宽与延迟是两回事）；换 ghfast.top 镜像 557 KB/s（约 30 倍）。镜像不支持 `curl -C -` 断点续传：会从头重下并追加到旧文件，产生畸形大文件（449MB/真实 217MB）。下载后必须用官方 SHA256 校验再解压。 | `sha256sum -c` 通过；`ls -la` 大小与 GitHub 页面 Content-Length 一致 |
 | 以 root 运行 runner 的 `config.sh` | 报 `Must not run with sudo` 拒绝注册。预期用专用低权用户：`gha` 用户注册并常驻（systemd `User=gha`，目录属主 gha）。 | 服务定义 `User=gha`；`ls -ld /opt/actions-runner` 属主非 root |
 | 仅 workflow 或文档变更的 push 触发自动发版 | 镜像 digest 不变属预期：编译产物字节相同，内容寻址 digest 一致，deploy.sh 幂等 apply，无 rollout 扰动。集群侧应看到 runner 连接但镜像引用不变。 | 部署机 auth.log 出现 runner 连接、`deployment/lawquery` 镜像 digest 与上一版一致、健康探针不变 |
+| 声明用了 SSE 但答案一次性整体出现 | 根因是四处叠加：`pkg/deepseek` 的 `Complete` 用 `io.ReadAll` 一次性读取、Agent 只有 `Complete`、答案经 `submit_answer` 以完整 JSON 参数提交、前端 `renderResult` 的 `replaceChildren` 清掉流式追加内容。现改为 `stream:true` 真流式、可选 `StreamingModel`、统一 typed part 帧与 `StreamView` 分区时间线，答案正文即使来自工具参数也归一化为 `text-delta`。 | `TestConsultationTypedPartStreamContract`、`TestLiveConsultationTypedPartStream`、`TestArgumentTextExtractorMatchesFinalAnswer` |
+| 增量 JSON 参数中的 `\uXXXX`、UTF-16 代理对或 UTF-8 多字节字符被分片切断 | 直接按字符串截取会解出乱码或漏字。解析器用四态词法扫描加缓冲，只识别 `issues[N].text` 路径，结构合法性仍由参数闭合后的 `json.Unmarshal` 兜底。 | `TestArgumentTextExtractorUnicodeEscapeSplitAcrossFragments`、`TestArgumentTextExtractorSurrogatePairAndEscapes`、`TestArgumentTextExtractorSplitsUTF8RuneAcrossFragments` |
+| 流式 HTTP 客户端沿用普通请求的 `Timeout` | 长输出会被客户端超时中途掐断。现在 `streamHTTP` 不设 `Timeout`，由调用方 `ctx` 的 deadline 约束。 | `TestStreamHonoursContextCancellation`、`stream probe live` |
+| 流开始后重试或降级回非流式 | 会造成工具重复执行。现在只在「尚未收到任何 chunk」前重试；`RunStream` 的降级回 `Complete` 也只在未流式化时发生。 | `TestStreamRetriesOnlyBeforeFirstChunk`、`TestStreamDoesNotRetryAfterChunksArrived` |
+| SSE 断线后从头重跑咨询 | 现在用 `id:` 单调序号加内存事件日志 `streamLog`，`Last-Event-ID` 头或 `last_event_id` 查询参数只补发增量帧，不重启 run。 | `TestConsultationResumeFromLastEventID` |
+| 未携带 `thinking:{\"type\":\"disabled\"}` 请求 `deepseek-flash` | 真机对照实验返回约 89KB 英文 `reasoning_content`；带上该参数后 `reasoningChunks=0`，证明配置生效。思考区只展示状态摘要与折叠摘要，不暴露原始长思维链。 | `stream probe live` 对照实验、`TestStreamReassemblesToolCallsIncrementally` |
 
 ## 待实测
 
@@ -48,3 +54,11 @@ LawQuery 是面向中国大陆劳动争议和民事合同纠纷的毕业设计�
 - 空卷 Compose 重复执行双库迁移后 `/health/ready` 返回 `ok`：由 verify job 在每次发版的干净 runner 环境持续覆盖（compose up → migrate → 探活 → down --volumes）。
 - 注入 `DEEPSEEK_API_KEY` 后集群内执行 `lawqueryctl model smoke` 通过：2 次模型调用、2 次工具调用、786 tokens。
 - 首次 k3s 发布验证共享 MySQL 8.0、PostgreSQL 16 + pgvector 兼容：迁移 Job 17 张表完成，节点按 digest 拉取镜像，滚动更新成功，三项依赖探针全 `true`。
+
+## 已实测（2026-12-11，流式链路）
+
+- `lawqueryctl stream probe`（本地 mock 竖切片）与 `stream probe live`（真实 `DEEPSEEK_API_KEY`）均输出 `CONSISTENCY=OK`：增量解析出的答案与最终 `submit_answer` 参数里的 `text` 完全一致。
+- 真机 `deepseek-flash` + `stream:true`：`tool_calls[].function.arguments` 逐 token 到达，首片带 `id` / `type` / `function.name`，后续片通常只有 `index` + `arguments`；中文答案是 UTF-8 明文，不依赖 `\uXXXX` 转义；实测首字延迟约 647ms，答案流跨度约 226ms，证明是真实逐步生成而非结果就绪后切片。
+- `thinking:{"type":"disabled"}` 对照实验确认生效（带参数后 `reasoningChunks=0`）；不带参数时同模型返回约 89KB 英文 `reasoning_content`。项目不向前端暴露原始长思维链。
+- `go test -tags live ./internal/controller/ -run TestLiveConsultationTypedPartStream`：完整链路 controller → `Service.RunWithEvents` → `Runner.RunStream` → `deepseek.Client.Stream` → SSE 帧，耗时 1.88s，产出 64 个 `text-delta`，并收到 `[DONE]` 与 `result` 终态帧。
+- 新协议参照 Vercel AI SDK UI Message Stream / AG-UI / OpenAI Responses 的 typed part 模型；旧 `event: progress` / `issue` / `result` 帧保留，幂等重放与 `api()` envelope 契约不变。契约见 [api/openapi.yaml](api/openapi.yaml) 的 `text/event-stream` 描述与 `X-LawQuery-Stream: v1` 头。

@@ -75,6 +75,14 @@ const (
 	ProgressDrafting  Progress = "drafting"
 )
 
+// progressText 是状态行的可读文案，前端 status part 直接展示。
+var progressText = map[Progress]string{
+	ProgressAccepted:  "已接收请求",
+	ProgressSearching: "正在检索审核资料",
+	ProgressChecking:  "正在查阅引用原文",
+	ProgressDrafting:  "正在整理答复",
+}
+
 type Service struct {
 	model  agent.Model
 	corpus Corpus
@@ -87,7 +95,19 @@ func New(model agent.Model, source Corpus, limits agent.Limits, logger *slog.Log
 }
 
 func (s *Service) Run(ctx context.Context, input Input, history []Turn) (Result, status.Code) {
-	return s.RunWithProgress(ctx, input, history, nil)
+	return s.run(ctx, input, history, nil, nil)
+}
+
+// RunWithProgress 保留旧接口：progress 回调序列与改造前完全一致，
+// 既有测试（searching / checking / drafting）不受流式改造影响。
+func (s *Service) RunWithProgress(ctx context.Context, input Input, history []Turn, progress func(Progress)) (Result, status.Code) {
+	return s.run(ctx, input, history, progress, nil)
+}
+
+// RunWithEvents 是流式入口：Agent 执行过程中的每个增量经 emitter 实时发出。
+// 模型不支持流式时自动降级为事后分片，功能语义与 Run 一致。
+func (s *Service) RunWithEvents(ctx context.Context, input Input, history []Turn, emit *Emitter) (Result, status.Code) {
+	return s.run(ctx, input, history, nil, emit)
 }
 
 func (s *Service) Pin(ctx context.Context) (corpus.Snapshot, error) {
@@ -97,12 +117,23 @@ func (s *Service) Pin(ctx context.Context) (corpus.Snapshot, error) {
 	return s.corpus.Active(ctx)
 }
 
-func (s *Service) RunWithProgress(ctx context.Context, input Input, history []Turn, progress func(Progress)) (Result, status.Code) {
+func (s *Service) run(ctx context.Context, input Input, history []Turn, progress func(Progress), emit *Emitter) (result Result, code status.Code) {
 	if progress == nil {
 		progress = func(Progress) {}
 	}
 	input, valid := input.Normalize()
-	result := Result{RunID: rand.Text(), Route: input.Mode, Issues: []Issue{}, Citations: []corpus.Citation{}}
+	result = Result{RunID: rand.Text(), Route: input.Mode, Issues: []Issue{}, Citations: []corpus.Citation{}}
+	var tokens int
+	streamedText := false
+	defer func() {
+		if emit == nil || !emit.Enabled() {
+			return
+		}
+		if !streamedText {
+			EmitFallbackAnswer(emit, result)
+		}
+		EmitResult(emit, result, code, tokens, false)
+	}()
 	prepared, _ := ctx.Value(preparedRunKey{}).(PreparedRun)
 	if prepared.ID != "" {
 		result.RunID = prepared.ID
@@ -120,7 +151,13 @@ func (s *Service) RunWithProgress(ctx context.Context, input Input, history []Tu
 	if s.corpus == nil {
 		return issue(result, status.ServiceUnavailable, "证据库暂不可用。"), status.CorpusUnavailable
 	}
-	progress(ProgressSearching)
+	emitStatus := func(stage Progress) {
+		progress(stage)
+		if emit != nil && emit.Enabled() {
+			emit.Status(string(stage), progressText[stage], StateRunning)
+		}
+	}
+	emitStatus(ProgressSearching)
 	snapshot, err := prepared.Snapshot, prepared.PinError
 	if !prepared.Pinned {
 		snapshot, err = s.Pin(ctx)
@@ -139,7 +176,7 @@ func (s *Service) RunWithProgress(ctx context.Context, input Input, history []Tu
 		return s.lookup(ctx, input, result, snapshot)
 	}
 
-	state := newRunState(s.corpus, snapshot)
+	state := newRunState(s.corpus, snapshot, emit)
 	runner, err := agent.New(s.model, state.tools(), s.limits)
 	if err != nil {
 		if s.logger != nil {
@@ -148,6 +185,21 @@ func (s *Service) RunWithProgress(ctx context.Context, input Input, history []Tu
 		return issue(result, status.ServiceUnavailable, "咨询服务暂不可用。"), status.InternalError
 	}
 	logEvent := s.observe(result.RunID)
+
+	// 流式能力是可选的：模型实现了 StreamingModel 才走 RunStream，
+	// 否则退回 Complete，结果就绪后由 EmitFallbackAnswer 事后分片。
+	useStream := emit != nil && emit.Enabled()
+	if _, supports := s.model.(agent.StreamingModel); !supports {
+		useStream = false
+	}
+	var bridge *streamBridge
+	if useStream {
+		bridge = newStreamBridge(emit, &streamedText)
+		emit.Start(StreamModeLive, false)
+	} else if emit != nil && emit.Enabled() {
+		emit.Start(StreamModeDegraded, false)
+	}
+
 	stage := ProgressSearching
 	contextHistory := modelHistory(history)
 	if len(prepared.Facts) > 0 {
@@ -166,20 +218,31 @@ func (s *Service) RunWithProgress(ctx context.Context, input Input, history []Tu
 			Role: agent.RoleUser, Content: factMessageLabel + string(encoded),
 		}})
 	}
-	run := runner.Run(ctx, agent.Message{Role: agent.RoleUser, Content: input.Message}, contextHistory, func(event agent.Event) {
+	observeFn := func(event agent.Event) {
 		logEvent(event)
+		if bridge != nil {
+			bridge.onEvent(event)
+		}
 		if event.Kind != agent.EventTool || event.Code != status.OK {
 			return
 		}
 		switch {
 		case event.Tool == searchStatutes && stage == ProgressSearching:
 			stage = ProgressChecking
-			progress(stage)
+			emitStatus(stage)
 		case event.Tool == getEvidence && stage != ProgressDrafting:
 			stage = ProgressDrafting
-			progress(stage)
+			emitStatus(stage)
 		}
-	})
+	}
+	message := agent.Message{Role: agent.RoleUser, Content: input.Message}
+	var run agent.Result
+	if useStream {
+		run = runner.RunStream(ctx, message, contextHistory, observeFn, bridge.onChunk)
+	} else {
+		run = runner.Run(ctx, message, contextHistory, observeFn)
+	}
+	tokens = run.Tokens
 	result.StopReason = run.StopReason
 	if run.StopReason == status.Completed {
 		var answer submittedAnswer

@@ -21,10 +21,11 @@ const (
 	maxToolName         = 64
 	maxTerminalAttempts = 2
 
-	EventStart  = "start"
-	EventModel  = "model"
-	EventTool   = "tool"
-	EventFinish = "finish"
+	EventStart     = "start"
+	EventModel     = "model"
+	EventToolStart = "tool_start"
+	EventTool      = "tool"
+	EventFinish    = "finish"
 )
 
 type registeredTool struct {
@@ -87,6 +88,28 @@ func (r *Runner) Run(
 	current Message,
 	history [][]Message,
 	observe func(Event),
+) Result {
+	return r.run(ctx, current, history, observe, nil)
+}
+
+// RunStream 在模型支持流式时逐块回调 onChunk，让调用方把生成过程实时推给前端。
+// 模型不支持流式、或流尚未开始就失败时，自动降级为 Complete，语义与 Run 一致。
+func (r *Runner) RunStream(
+	ctx context.Context,
+	current Message,
+	history [][]Message,
+	observe func(Event),
+	onChunk func(Chunk),
+) Result {
+	return r.run(ctx, current, history, observe, onChunk)
+}
+
+func (r *Runner) run(
+	ctx context.Context,
+	current Message,
+	history [][]Message,
+	observe func(Event),
+	onChunk func(Chunk),
 ) (result Result) {
 	if observe == nil {
 		observe = func(Event) {}
@@ -119,7 +142,22 @@ func (r *Runner) Run(
 
 		result.ModelCalls++
 		started := time.Now()
-		response, err := r.model.Complete(ctx, request)
+		var response Response
+		var err error
+		streamed := false
+		if streaming, ok := r.model.(StreamingModel); ok && onChunk != nil {
+			wrapped := func(chunk Chunk) {
+				streamed = true
+				onChunk(chunk)
+			}
+			response, err = streaming.Stream(ctx, request, wrapped)
+			if err != nil && !streamed {
+				// 流还没开始就失败：退回一次性 Complete，功能不丢，仅体验降级。
+				response, err = r.model.Complete(ctx, request)
+			}
+		} else {
+			response, err = r.model.Complete(ctx, request)
+		}
 		used := response.TotalTokens
 		if used <= 0 {
 			used = reservation
@@ -164,6 +202,7 @@ func (r *Runner) Run(
 			}
 			result.ToolCalls++
 			started := time.Now()
+			observe(Event{Kind: EventToolStart, CallID: call.ID, Tool: call.Function.Name})
 			var payload json.RawMessage
 			var code status.Code
 			var terminal bool

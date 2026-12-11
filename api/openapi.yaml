@@ -99,12 +99,18 @@ paths:
         the stream uses HTTP 200 and sends the application code in its final
         result event. Errors before admission still return HTTP JSON responses.
         A completed replay can be requested in either representation.
+        The response carries X-LawQuery-Stream: v1 for typed-part streams.
+        A broken stream can resume with Last-Event-ID (or the last_event_id
+        query parameter) to receive only frames after that id; the run is not
+        restarted.
       security:
         - identitySession: []
           csrfToken: []
         - visitorSession: []
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/LastEventID'
+        - $ref: '#/components/parameters/LastEventIDQuery'
       requestBody:
         required: true
         description: |
@@ -127,13 +133,41 @@ paths:
               schema:
                 type: string
                 description: |
-                  Each event has JSON in its data field. A new run first sends
-                  progress events with a stage (accepted, searching, checking,
-                  or drafting). After validation and persistence, issue events
-                  carry individual Issue objects. A single result event carries
-                  the authoritative ConsultationEnvelope, including citations and
-                  the application status code. On disconnect before result,
-                  the same key and input can recover the stored outcome.
+                  Server-sent event frames. Standard frames are `id: <seq>`
+                  plus `data: <json>`; the first frame also carries
+                  `retry: 3000`. A `: ping` comment frame keeps the connection
+                  alive every 15s, and `data: [DONE]` is the end sentinel.
+                  The id is strictly increasing; a reconnect with
+                  Last-Event-ID (or last_event_id query) replays only frames
+                  with a greater id without restarting the run. The response
+                  header X-LawQuery-Stream: v1 marks this protocol.
+
+                  Each data field is one typed-part JSON object, following
+                  the Vercel AI SDK UI Message Stream / AG-UI part model.
+                  Lifecycle: start -> start-step -> *-start -> *-delta* ->
+                  *-end -> finish-step -> finish -> [DONE]. Part types:
+                  start, start-step, finish-step, status,
+                  reasoning-start / reasoning-delta / reasoning-end,
+                  text-start / text-delta / text-end,
+                  tool-input-start / tool-input-delta /
+                  tool-input-available / tool-output-available,
+                  retrieval-start / source-document / retrieval-summary,
+                  issue-meta, citation, error, finish. Parts correlate via
+                  messageId, stepId, toolCallId, reasoningId, sourceId,
+                  queryId and issueIndex. mode is live, degraded or replay;
+                  a fatal error part terminates the run. Answer text arriving
+                  inside tool arguments is normalized to text-delta and the
+                  raw arguments are never echoed, to avoid leaking input.
+
+                  Backward compatibility: every status part also emits a
+                  legacy `event: progress` frame with a stage (accepted,
+                  searching, checking, drafting); after validation and
+                  persistence, legacy `event: issue` frames carry individual
+                  Issue objects, and one `event: result` frame carries the
+                  authoritative ConsultationEnvelope including citations
+                  and the application status code. On disconnect before the
+                  result frame, the same key and input can recover the
+                  stored outcome.
         '400':
           description: The idempotency key, JSON body, or consultation fields are invalid (bad_request).
           content:
@@ -565,6 +599,19 @@ components:
         minLength: 1
         maxLength: 128
         pattern: '^[A-Za-z0-9][A-Za-z0-9_-]*$'
+    LastEventID:
+      name: Last-Event-ID
+      in: header
+      description: |
+        Resume a broken text/event-stream from the last received frame id.
+        Only frames with a greater id are replayed; the consultation is not
+        rerun. Used by EventSource on automatic reconnect.
+      schema: {$ref: '#/components/schemas/NumericID'}
+    LastEventIDQuery:
+      name: last_event_id
+      in: query
+      description: Query-parameter alternative to the Last-Event-ID header for clients that cannot set it.
+      schema: {$ref: '#/components/schemas/NumericID'}
   securitySchemes:
     identitySession:
       type: apiKey
