@@ -130,23 +130,17 @@ ORDER BY deadline_at LIMIT 1 FOR UPDATE`
 		return Admission{}, err
 	}
 	subject := a.UserSubject(user)
-	preCancelled, err := a.cache.wasCancelled(ctx, subject, key)
-	if err != nil {
+	if err = a.cache.acquire(ctx, subject, run); err != nil {
 		return Admission{}, err
 	}
 	var keepLease bool
-	if !preCancelled {
-		if err = a.cache.acquire(ctx, subject, run); err != nil {
-			return Admission{}, err
+	defer func() {
+		if !keepLease {
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+			defer cancel()
+			_ = a.cache.Release(cleanup, subject, run)
 		}
-		defer func() {
-			if !keepLease {
-				cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
-				defer cancel()
-				_ = a.cache.Release(cleanup, subject, run)
-			}
-		}()
-	}
+	}()
 	_, err = tx.ExecContext(ctx, `
 INSERT INTO consultation_runs (
     id, user_id, conversation_id, conversation_revision, idempotency_key_sha256, request_sha256,
@@ -165,19 +159,11 @@ INSERT INTO messages (user_id, conversation_id, run_id, role, content) VALUES (?
 	); err != nil {
 		return Admission{}, err
 	}
-	admission := Admission{Run: run, View: view}
-	if preCancelled {
-		outcome := terminal(run, status.UserCancelled)
-		if err = closeRun(ctx, tx, user, run, outcome, http.StatusOK); err != nil {
-			return Admission{}, err
-		}
-		admission.Outcome = &outcome
-	}
 	if err = tx.Commit(); err != nil {
 		return Admission{}, err
 	}
-	keepLease = !preCancelled
-	return admission, nil
+	keepLease = true
+	return Admission{Run: run, View: view}, nil
 }
 
 func isDeleted(ctx context.Context, tx *sql.Tx, user int64, key [32]byte) (bool, error) {
@@ -231,16 +217,6 @@ func (a *Account) Cancel(ctx context.Context, user int64, key [32]byte) (*Outcom
 		return nil, err
 	}
 	entry, err := runForKey(ctx, tx, user, key)
-	if errors.Is(err, ErrMissing) {
-		deleted, err := isDeleted(ctx, tx, user, key)
-		if err != nil {
-			return nil, err
-		}
-		if deleted {
-			return nil, ErrMissing
-		}
-		return nil, a.cache.preCancel(ctx, a.UserSubject(user), key)
-	}
 	if err != nil {
 		return nil, err
 	}

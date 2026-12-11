@@ -25,6 +25,20 @@ const {chromium} = require(process.env.LAWQUERY_BROWSER_PACKAGE);
     assert.equal(await second.textContent(),exactText);
     const url = await page.getByRole('link',{name:'打开原始出处'}).last().getAttribute('href');
     assert.equal(new URL(url).host,'xzfg.moj.gov.cn');
-    console.log('Browser passed: both workflows open the same official Article 10 excerpt and source link.');
+
+    await page.locator('[data-mode="source_lookup"]').click();
+    for (const [index, expected] of JSON.parse(process.argv[3]).entries()) {
+      await page.getByLabel('法规名称').fill(expected.title);
+      await page.getByLabel('条文编号').fill('第二条');
+      await page.getByLabel('适用日期').fill(expected.date);
+      await page.getByRole('button',{name:'查询原文'}).click();
+      await page.getByRole('button',{name:'查看引用 1'}).nth(index + 2).click();
+      const card = page.locator('details[open]').last();
+      assert.ok((await card.locator('summary').textContent()).includes(expected.title));
+      assert.equal(await card.locator('blockquote').textContent(), expected.excerpt);
+      assert.equal(await card.getByText(`版本 ${expected.version_id}`,{exact:true}).count(), 1);
+      assert.equal(await card.getByRole('link',{name:'打开原始出处'}).getAttribute('href'), expected.source_url);
+    }
+    console.log('Browser passed: official deposit citation and all three historical date checks.');
   } finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

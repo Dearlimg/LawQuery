@@ -18,6 +18,7 @@ const svgNamespace = 'http://www.w3.org/2000/svg';
 
 const codes = {
   ok: 'ok',
+  created: 'created',
   badRequest: 'bad_request',
   tooLarge: 'payload_too_large',
   notFound: 'not_found',
@@ -30,12 +31,12 @@ const codes = {
 
 const modes = {
   [routes.agent]: {
-    label: '咨询助手', heading: '你想咨询什么？', icon: 'mark',
-    description: '咨询中国大陆的劳动争议或民事合同问题，逐条核对法律依据。',
+    label: '咨询助手', heading: '从你的问题开始。',
+    description: '描述劳动争议或民事合同问题，逐条核对答复引用的法律依据。',
     action: '发送', hint: 'Enter 发送 · Shift + Enter 换行',
   },
   [routes.source]: {
-    label: '法条原文', heading: '查找法条原文', icon: 'book',
+    label: '法条原文', heading: '查找法条原文',
     description: '按法规名称和条文编号检索。查询历史版本时，可填写适用日期。',
     action: '查询原文', hint: '适用日期可选',
   },
@@ -162,7 +163,6 @@ function setMode(nextMode, focus = false) {
   byId('workspace-mode').textContent = current.label;
   byId('welcome-title').textContent = current.heading;
   byId('welcome-description').textContent = current.description;
-  byId('welcome-icon').setAttribute('href', `#icon-${current.icon}`);
   byId('examples').hidden = source;
   byId('agent-fields').hidden = source;
   byId('source-fields').hidden = !source;
@@ -197,14 +197,19 @@ function displayInput(input) {
 function syncControls() {
   const input = readInput();
   const filled = mode === routes.source ? input.statute_name && input.article : input.message;
+  const waiting = Boolean(active) || syncing || accountBusy;
   send.hidden = Boolean(active);
-  send.disabled = !filled || !ready || syncing;
+  send.disabled = !filled || !ready || waiting;
   stop.hidden = !active;
-  stop.disabled = Boolean(active?.cancelling);
+  stop.disabled = Boolean(active && (!active.admitted || active.cancelling));
   byId('stop-label').textContent = active?.cancelling ? '正在停止' : '停止';
-  clearButton.disabled = !ready || syncing || Boolean(active) || turns.length === 0;
+  clearButton.disabled = !ready || waiting || (turns.length === 0 && !(accountMode && selectedID));
+  byId('new-conversation').disabled = !ready || waiting;
+  for (const button of accountHistory.querySelectorAll('button')) button.disabled = waiting;
+  for (const button of accountForm.querySelectorAll('button')) button.disabled = waiting;
+  logout.disabled = waiting;
   for (const turn of turns) {
-    if (turn.retryButton) turn.retryButton.disabled = !ready || syncing || Boolean(active);
+    if (turn.retryButton) turn.retryButton.disabled = !ready || waiting;
   }
 }
 
@@ -231,6 +236,7 @@ function addTurn(text, newTurn = false) {
   const node = element('article', newTurn ? 'turn turn-new' : 'turn');
   node.tabIndex = -1;
   node.append(element('p', 'user-message', text));
+  turn.node = node;
 
   const response = element('div', 'response');
   const avatar = element('div', 'brand-mark response-avatar');
@@ -441,24 +447,36 @@ async function readConsultationStream(body, onEvent) {
 
 const auth = '/api/v1/auth';
 const accounts = '/api/v1/conversations';
+const memories = '/api/v1/memories';
 const accountForm = byId('account-form');
+const accountDialog = byId('account-dialog');
 const logout = byId('logout');
 const accountFeedback = byId('account-feedback');
 const accountHistory = byId('account-history');
+const memoryDialog = byId('memory-dialog');
+const memoryFeedback = byId('memory-feedback');
+const memoryList = byId('memory-list');
+const memoryProposal = byId('memory-proposal');
 let accountMode = false;
 let accountBusy = false;
 let selectedID = '';
+let memoryView = null;
 
 async function accountAction(action) {
   if (active || syncing || accountBusy) return;
   accountBusy = true;
+  syncControls();
   accountFeedback.textContent = '';
+  accountFeedback.removeAttribute('data-success');
   try {
     await action();
-  } catch {
-    accountFeedback.textContent = '账户操作失败，请检查输入或重新登录。';
+  } catch (error) {
+    const feedback = errorMessages.get(error.message) || '账户操作失败，请重新登录或稍后重试。';
+    if (accountDialog.open) accountFeedback.textContent = feedback;
+    else showNotice(feedback);
   } finally {
     accountBusy = false;
+    syncControls();
   }
 }
 
@@ -472,6 +490,10 @@ function updateIdentity(mode) {
   accountMode = mode === 'account';
   accountForm.hidden = accountMode;
   logout.hidden = !accountMode;
+  byId('account-section').hidden = !accountMode;
+  byId('account-title').textContent = accountMode ? '我的账户' : '登录或注册';
+  byId('identity-label').textContent = accountMode ? '我的账户' : '登录';
+  byId('open-memories').hidden = !accountMode || !selectedID;
   if (!accountMode) accountHistory.replaceChildren();
 }
 
@@ -479,34 +501,64 @@ async function loadHistory(before = '') {
   const page = await accountRequest(accounts + (before ? '?before=' + encodeURIComponent(before) : ''));
   if (before) accountHistory.lastElementChild?.remove();
   else accountHistory.replaceChildren();
-  function addAction(label, action) {
+  function addAction(label, action, id = '') {
     const row = element('li');
     const button = element('button', 'history-button', label);
     button.type = 'button';
+    button.disabled = Boolean(active) || syncing || accountBusy;
+    if (id) {
+      button.dataset.conversationId = id;
+      if (selectedID === id) button.setAttribute('aria-current', 'true');
+    }
     button.addEventListener('click', () => void accountAction(action));
     row.append(button);
     accountHistory.append(row);
   }
-  if (!before) addAction('新建咨询', async () => {
-    restoreConversation(await accountRequest(accounts, 'POST'));
-    await loadHistory();
-    setDrawer(false);
-  });
   for (const item of page.items || []) addAction(item.title || '未命名咨询', async () => {
     restoreConversation(await accountRequest(accounts + '/' + encodeURIComponent(item.id)));
     setDrawer(false);
-  });
+    focusInput();
+  }, item.id);
   if (page.next_before) addAction('加载更多', () => loadHistory(page.next_before));
 }
 
+byId('open-account').addEventListener('click', () => {
+  if (!accountDialog.open) accountDialog.showModal();
+});
+byId('new-conversation').addEventListener('click', () => void accountAction(async () => {
+  restoreConversation(await accountRequest(accounts, 'POST'));
+  setMode(routes.agent, true);
+  message.value = '';
+  syncField(message);
+  syncControls();
+  await loadHistory();
+}));
 accountForm.addEventListener('submit', (event) => {
   event.preventDefault();
   void accountAction(async () => {
-    const action = event.submitter?.value === 'register' ? 'register' : 'login';
-    await accountRequest(auth + '/' + action, 'POST', Object.fromEntries(new FormData(accountForm)));
+    const credentials = Object.fromEntries(new FormData(accountForm));
+    if (event.submitter?.value === 'register') {
+      const response = await api(auth + '/register', 'POST', credentials);
+      if (response.code === codes.badRequest) {
+        accountFeedback.textContent = '注册失败。请检查用户名是否已使用、密码是否符合长度要求。';
+        return;
+      }
+      if (response.code !== codes.created) throw new Error(response.code);
+      accountFeedback.setAttribute('data-success', '');
+      accountFeedback.textContent = '注册成功。请点击登录。';
+      return;
+    }
+    const response = await api(auth + '/login', 'POST', credentials);
+    if (response.code === 'forbidden') {
+      accountFeedback.textContent = '用户名或密码有误，请重试。';
+      return;
+    }
+    if (response.code !== codes.ok) throw new Error(response.code);
     accountForm.reset();
     restoreConversation({ turns: [] });
-    await syncSession();
+    const synced = await syncSession();
+    accountDialog.close();
+    if (synced) focusInput();
   });
 });
 logout.addEventListener('click', () => void accountAction(async () => {
@@ -514,6 +566,7 @@ logout.addEventListener('click', () => void accountAction(async () => {
   updateIdentity('visitor');
   restoreConversation({ turns: [] });
   await syncSession();
+  accountDialog.close();
 }));
 
 async function api(path, method = 'GET', input, key, onEvent) {
@@ -525,6 +578,10 @@ async function api(path, method = 'GET', input, key, onEvent) {
       restoreConversation({ turns: [] });
       ready = false;
       showNotice('登录已过期。请重新登录，或重新连接后以访客身份继续。', true);
+      if (!accountDialog.open) {
+        if (memoryDialog.open) memoryDialog.close();
+        accountDialog.showModal();
+      }
       return { code: 'auth_required', status: 401 };
     }
     if (session.code === 'ok' && session.data?.csrf_token) {
@@ -557,24 +614,138 @@ function resultAvailable(value) {
 }
 
 function restoreConversation(data) {
-  selectedID = data.id || "";
+  selectedID = data.id || '';
+  byId('open-memories').hidden = !accountMode || !selectedID;
+  for (const button of accountHistory.querySelectorAll('[data-conversation-id]')) {
+    if (button.dataset.conversationId === selectedID) button.setAttribute('aria-current', 'true');
+    else button.removeAttribute('aria-current');
+  }
   turns = [];
   conversation.replaceChildren();
   history.replaceChildren();
   for (const stored of data.turns) {
     if (typeof stored.message !== 'string' || !resultAvailable(stored.result)) continue;
-    renderResult(addTurn(stored.message), stored.result);
+    const turn = addTurn(stored.message);
+    renderResult(turn, stored.result);
+    addMemoryAction(turn, stored);
   }
   renderVisibility();
+  syncControls();
   if (turns.length) scrollLatest();
 }
+
+function memoryButton(label, action, style = 'secondary-button') {
+  const button = element('button', style, label);
+  button.type = 'button';
+  button.addEventListener('click', async () => {
+    const view = memoryView;
+    const controls = Array.from(memoryDialog.querySelectorAll('button, textarea'));
+    for (const control of controls) control.disabled = true;
+    memoryFeedback.textContent = '';
+    try {
+      await action(view);
+    } catch (error) {
+      if (isCurrentMemoryView(view)) {
+        memoryFeedback.textContent = error.message === 'idempotency_conflict'
+          ? '其他操作已更新这条记忆。关闭后重新打开即可查看。'
+          : '暂时无法更新记忆。请重新打开窗口后重试。';
+      }
+    } finally {
+      for (const control of controls) control.disabled = false;
+    }
+  });
+  return button;
+}
+
+function isCurrentMemoryView(view) {
+  return memoryDialog.open && view === memoryView && view.conversationID === selectedID;
+}
+
+async function loadMemories(view) {
+  const page = await accountRequest(memories + '?conversation_id=' + encodeURIComponent(view.conversationID));
+  if (!isCurrentMemoryView(view)) return;
+  const items = page.items || [];
+  memoryList.replaceChildren();
+  for (const item of items) {
+    const row = element('li');
+    const field = element('textarea');
+    field.setAttribute('aria-label', '记忆内容');
+    field.value = item.text;
+    const path = memories + '/' + encodeURIComponent(item.id);
+    const actions = element('div', 'memory-actions');
+    actions.append(memoryButton('保存修改', async (current) => {
+      const text = field.value.trim();
+      if (!text || Array.from(text).length > 1000) {
+        memoryFeedback.textContent = '请输入 1 至 1000 字的记忆内容。';
+        return;
+      }
+      await accountRequest(path, 'PATCH', { revision: item.revision, text });
+      await loadMemories(current);
+      if (isCurrentMemoryView(current)) memoryFeedback.textContent = '已更新记忆。';
+    }), memoryButton('删除记忆', async (current) => {
+      await accountRequest(path, 'DELETE', { revision: item.revision });
+      await loadMemories(current);
+      if (isCurrentMemoryView(current)) memoryFeedback.textContent = '已删除记忆。';
+    }));
+    row.append(field, actions);
+    memoryList.append(row);
+  }
+  if (!items.length) memoryList.append(element('li', 'empty-history', '这个事项还没有已确认的记忆。'));
+}
+
+async function openMemory(messageID = '') {
+  if (!accountMode || !selectedID || syncing || memoryDialog.open) return;
+  memoryList.replaceChildren();
+  memoryProposal.replaceChildren();
+  memoryProposal.hidden = true;
+  memoryFeedback.textContent = '正在读取事项记忆…';
+  setDrawer(false);
+  memoryDialog.showModal();
+  const view = { conversationID: selectedID };
+  memoryView = view;
+  try {
+    await loadMemories(view);
+    if (messageID && isCurrentMemoryView(view)) {
+      const proposal = await accountRequest('/api/v1/memory-proposals', 'POST', {
+        conversation_id: view.conversationID, message_id: messageID,
+      });
+      if (!isCurrentMemoryView(view)) return;
+      const actions = element('div', 'memory-actions');
+      actions.append(memoryButton('确认记忆', async (current) => {
+        await accountRequest(memories, 'POST', { proposal_id: proposal.id });
+        if (isCurrentMemoryView(current)) memoryProposal.hidden = true;
+        await loadMemories(current);
+        if (isCurrentMemoryView(current)) memoryFeedback.textContent = '已保存到当前事项。';
+      }, 'submit-button'));
+      memoryProposal.append(
+        element('strong', '', '确认后保存到当前事项'),
+        element('p', '', proposal.text),
+        actions,
+      );
+      memoryProposal.hidden = false;
+    }
+    if (isCurrentMemoryView(view)) memoryFeedback.textContent = '';
+  } catch {
+    if (isCurrentMemoryView(view)) memoryFeedback.textContent = '暂时无法读取事项记忆，请重新打开窗口。';
+  }
+}
+
+function addMemoryAction(turn, stored) {
+  if (!accountMode || !stored?.message_id || stored.result?.route !== routes.agent) return;
+  const button = element('button', 'text-button memory-entry', '加入事项记忆');
+  button.type = 'button';
+  button.addEventListener('click', () => void openMemory(stored.message_id));
+  turn.node.querySelector('.user-message').after(button);
+}
+
+byId('open-memories').addEventListener('click', () => void openMemory());
 
 async function syncSession(method = 'GET') {
   if (syncing) return false;
   const clearing = method === 'DELETE';
   syncing = true;
   syncControls();
-  showNotice(clearing ? '正在清空当前会话…' : '正在连接匿名会话…');
+  showNotice(clearing ? '正在清空当前会话…' : '正在连接咨询工作区…');
   try {
     if (!clearing) {
       const session = await api(auth + '/session');
@@ -604,7 +775,7 @@ async function syncSession(method = 'GET') {
     return true;
   } catch (error) {
     if (!clearing) ready = false;
-    const fallback = clearing ? '暂时无法清空会话，请重试。' : '暂时无法连接匿名会话，请重试。';
+    const fallback = clearing ? '暂时无法清空会话，请重试。' : '暂时无法连接咨询工作区，请重试。';
     showNotice(error.message === errorMessages.get(codes.rateLimited) ? error.message : fallback, !clearing);
     return false;
   } finally {
@@ -632,7 +803,7 @@ async function submit(input, key = createKey(), previousTurn = null) {
   if (accountMode && selectedID && !input.conversation_id) input = { ...input, conversation_id: selectedID };
   const turn = previousTurn || addTurn(displayInput(input), true);
   const action = input.mode === routes.source ? '正在查找原文' : '正在查找依据';
-  const request = { input, key, turn, action, cancelling: false };
+  const request = { input, key, turn, action, admitted: false, cancelling: false };
   active = request;
   renderHeader(turn, action, true);
   announce(`${action}。`);
@@ -644,6 +815,8 @@ async function submit(input, key = createKey(), previousTurn = null) {
     const { code, data } = await api(paths.consultations, 'POST', input, key, (event, payload) => {
       if (request.cancelling) return;
       if (event === 'progress' && Object.hasOwn(progressLabels, payload.stage)) {
+        request.admitted = true;
+        syncControls();
         request.action = input.mode === routes.source && payload.stage === 'searching'
           ? '正在查找原文'
           : progressLabels[payload.stage];
@@ -660,11 +833,19 @@ async function submit(input, key = createKey(), previousTurn = null) {
       return;
     }
     if (resultAvailable(data)) {
+      renderResult(turn, data);
       if (accountMode && data.conversation_id) {
         selectedID = data.conversation_id;
-        await loadHistory().catch(() => { accountFeedback.textContent = '暂时无法刷新账户历史。'; });
+        byId('open-memories').hidden = false;
+        const refresh = [loadHistory()];
+        if (input.mode !== routes.source) {
+          refresh.push(accountRequest(accounts + '/' + encodeURIComponent(selectedID)).then((stored) => {
+            addMemoryAction(turn, stored.turns.find(({ result }) => result?.run_id === data.run_id));
+          }));
+        }
+        const settled = await Promise.allSettled(refresh);
+        if (settled.some((result) => result.status === 'rejected')) showNotice('暂时无法刷新账户记录。');
       }
-      renderResult(turn, data);
       if (code !== codes.ok || isCancelled(data)) appendRetry(request);
       announce(isCancelled(data) ? '已停止本次请求。' : '本次结果已返回。');
       return;
@@ -690,7 +871,7 @@ async function submit(input, key = createKey(), previousTurn = null) {
 }
 
 async function cancel() {
-  if (!active || active.cancelling) return;
+  if (!active?.admitted || active.cancelling) return;
   const request = active;
   const restoreFocus = document.activeElement === stop;
   request.cancelling = true;
@@ -766,4 +947,13 @@ document.addEventListener('keydown', (event) => {
 });
 
 setDrawer(false);
+const entry = new URLSearchParams(location.search);
+if (entry.get('mode') === 'source') setMode(routes.source);
+const example = entry.get('example');
+if (mode === routes.agent && Object.hasOwn(examples, example)) {
+  message.value = examples[example];
+  syncField(message);
+}
+if (entry.get('account') === '1') accountDialog.showModal();
+if (entry.get('privacy') === '1' && !accountDialog.open) privacyDialog.showModal();
 void syncSession();

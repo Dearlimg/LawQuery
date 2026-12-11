@@ -28,7 +28,6 @@ type guestState struct {
 	Deleted bool
 	Active  string
 	Runs    map[string]guestRequest
-	Stops   map[string]time.Time
 }
 
 type Guest struct {
@@ -163,11 +162,6 @@ func (g *Guest) Begin(
 		admission = Admission{Run: run, View: state.View}
 		entry := guestRequest{Run: run, Message: message}
 		state.Runs[keyText], state.Active = entry, keyText
-		if time.Now().Before(state.Stops[keyText]) {
-			saveGuestOutcome(state, keyText, entry, terminal(run, status.UserCancelled))
-			admission.Outcome = state.Runs[keyText].Outcome
-			delete(state.Stops, keyText)
-		}
 		return nil
 	})
 	if err != nil {
@@ -200,29 +194,16 @@ func (g *Guest) Finish(
 func (g *Guest) Cancel(ctx context.Context, subject string, expires time.Time, key [32]byte) (*Outcome, error) {
 	keyText := hex.EncodeToString(key[:])
 	var saved *Outcome
-	err := g.modify(ctx, subject, expires, true, func(state *guestState) error {
+	err := g.modify(ctx, subject, expires, false, func(state *guestState) error {
 		recoverGuestRun(state)
 		saved = nil
 		entry, ok := state.Runs[keyText]
 		if !ok {
-			now := time.Now()
-			if state.Stops == nil {
-				state.Stops = make(map[string]time.Time)
-			}
-			for pending, until := range state.Stops {
-				if !now.Before(until) {
-					delete(state.Stops, pending)
-				}
-			}
-			if len(state.Stops) >= guestMaxRuns {
-				return ErrLimited
-			}
-			state.Stops[keyText] = now.Add(preCancelTTL)
-			return nil
+			return ErrMissing
 		}
 		if entry.Outcome == nil {
 			saveGuestOutcome(state, keyText, entry, terminal(entry.Run, status.UserCancelled))
-			entry = state.Runs[keyText]
+			return nil
 		}
 		saved = entry.Outcome
 		return nil

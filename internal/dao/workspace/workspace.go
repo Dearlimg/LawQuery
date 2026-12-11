@@ -22,7 +22,6 @@ const (
 	maxFactRunes   = 220
 	maxTitleRunes  = 60
 	terminalKeyTTL = 24 * time.Hour
-	preCancelTTL   = time.Minute
 	recoveryGrace  = 5 * time.Second
 )
 

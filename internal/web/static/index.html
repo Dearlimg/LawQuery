@@ -3,9 +3,10 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#f2f0e9">
-  <title>LawQuery · 法律咨询助手</title>
+  <meta name="theme-color" content="#f6f4ec">
+  <title>咨询工作区 · LawQuery</title>
   <link rel="icon" type="image/svg+xml" href="/assets/favicon.svg">
+  <link rel="stylesheet" href="/assets/design.css">
   <link rel="stylesheet" href="/assets/app.css">
   <script src="/assets/app.js" defer></script>
 </head>
@@ -32,24 +33,12 @@
 
   <aside id="navigation" class="sidebar" aria-label="导航">
     <div class="brand">
-      <span class="brand-mark"><svg class="icon" aria-hidden="true"><use href="#icon-mark"/></svg></span>
-      <div><strong>LawQuery</strong><span>法律咨询助手</span></div>
+      <a class="wordmark" href="/" aria-label="LawQuery 首页"><span class="seal" aria-hidden="true">§</span>LawQuery</a>
       <button id="close-navigation" class="icon-button sidebar-close" type="button" aria-label="关闭导航">
         <svg class="icon" aria-hidden="true"><use href="#icon-close"/></svg>
       </button>
     </div>
 
-    <section aria-label="账户">
-      <form id="account-form">
-        <label>用户名 <input name="username" autocomplete="username" required pattern="[A-Za-z0-9_]{3,80}"></label>
-        <label>密码 <input name="password" type="password" autocomplete="current-password" required></label>
-        <button type="submit" value="login">登录</button>
-        <button type="submit" value="register">注册</button>
-      </form>
-      <button type="button" id="logout" hidden>退出登录</button>
-      <p id="account-feedback" role="status"></p>
-      <ul id="account-history" aria-label="账户历史"></ul>
-    </section>
     <nav class="navigation-group" aria-label="工具">
       <h2 class="group-title">工作区</h2>
       <button type="button" class="nav-button" data-mode="agent" aria-pressed="true">
@@ -60,11 +49,20 @@
       </button>
     </nav>
 
+    <section id="account-section" class="history" aria-labelledby="account-history-title" hidden>
+      <div class="history-heading">
+        <h2 id="account-history-title" class="group-title">历史咨询</h2>
+        <button id="new-conversation" class="icon-button" type="button" aria-label="新建咨询" title="新建咨询">
+          <svg class="icon" aria-hidden="true"><use href="#icon-write"/></svg>
+        </button>
+      </div>
+      <ul id="account-history"></ul>
+    </section>
     <section class="history" aria-labelledby="history-title">
       <div class="history-heading">
         <h2 id="history-title" class="group-title">当前会话</h2>
         <button id="clear-conversation" class="icon-button" type="button" aria-label="清空会话" title="清空会话" disabled>
-          <svg class="icon" aria-hidden="true"><use href="#icon-write"/></svg>
+          <svg class="icon" aria-hidden="true"><use href="#icon-close"/></svg>
         </button>
       </div>
       <p id="empty-history" class="empty-history">暂无咨询记录</p>
@@ -72,6 +70,9 @@
     </section>
 
     <div class="sidebar-footer">
+      <button id="open-memories" class="nav-button" type="button" hidden>
+        <svg class="icon" aria-hidden="true"><use href="#icon-book"/></svg>事项记忆
+      </button>
       <button class="nav-button privacy-button" data-open-privacy type="button">
         <svg class="icon" aria-hidden="true"><use href="#icon-info"/></svg>隐私与使用说明
       </button>
@@ -87,34 +88,16 @@
         </button>
         <span id="workspace-mode">咨询助手</span>
       </div>
-      <div class="session-label"><svg class="icon" aria-hidden="true"><use href="#icon-person"/></svg><span>匿名会话</span></div>
+      <button id="open-account" type="button" class="session-label">
+        <svg class="icon" aria-hidden="true"><use href="#icon-person"/></svg><span id="identity-label">登录</span>
+      </button>
     </header>
 
     <section id="stage" class="stage" aria-label="咨询工作区">
       <div id="welcome" class="welcome measure">
-        <svg class="welcome-mark" viewBox="0 0 216 126" fill="none" aria-hidden="true">
-          <defs>
-            <pattern id="welcome-grid" width="14" height="14" patternUnits="userSpaceOnUse">
-              <path d="M14 0H0V14" stroke="#cfcabb" stroke-width="1"/>
-            </pattern>
-            <linearGradient id="welcome-surface" x1="73" y1="26" x2="146" y2="102" gradientUnits="userSpaceOnUse">
-              <stop stop-color="#fffdf7"/><stop offset="1" stop-color="#eeeadb"/>
-            </linearGradient>
-          </defs>
-          <rect x="16" y="10" width="184" height="106" rx="15" fill="url(#welcome-grid)" opacity=".72"/>
-          <path class="welcome-trace" pathLength="100" d="M16 83h26l14-15h16m72-10h16l14-15h26M42 36h16l14 14m72 36 14 14h16"/>
-          <circle class="welcome-node" cx="16" cy="83" r="3"/>
-          <circle class="welcome-node" cx="200" cy="43" r="3"/>
-          <circle class="welcome-node" cx="42" cy="36" r="3"/>
-          <circle class="welcome-node" cx="174" cy="100" r="3"/>
-          <g class="welcome-emblem">
-            <rect x="72" y="27" width="72" height="72" rx="18" fill="url(#welcome-surface)" stroke="#c9c4b3"/>
-            <use id="welcome-icon" href="#icon-mark" x="91" y="46" width="34" height="34"/>
-          </g>
-        </svg>
-        <p class="eyebrow">法律检索 · 逐条核对出处</p>
-        <h1 id="welcome-title">你想咨询什么？</h1>
-        <p id="welcome-description">咨询中国大陆的劳动争议或民事合同问题，逐条核对法律依据。</p>
+        <div class="welcome-image" aria-hidden="true"></div>
+        <h1 id="welcome-title">从你的问题开始。</h1>
+        <p id="welcome-description">描述劳动争议或民事合同问题，逐条核对答复引用的法律依据。</p>
         <div id="examples" class="examples" aria-label="示例问题">
           <button type="button" class="example" data-example="labor">
             <span class="example-icon"><svg class="icon" aria-hidden="true"><use href="#icon-chat"/></svg></span>
@@ -161,6 +144,31 @@
       </div>
     </div>
   </main>
+
+  <dialog id="account-dialog" class="dialog" aria-labelledby="account-title">
+    <div class="dialog-heading">
+      <h2 id="account-title">登录或注册</h2>
+      <form method="dialog"><button class="icon-button" aria-label="关闭账户窗口"><svg class="icon" aria-hidden="true"><use href="#icon-close"/></svg></button></form>
+    </div>
+    <form id="account-form" method="post" action="/workspace">
+      <label>用户名 <input name="username" autocomplete="username" required pattern="[A-Za-z0-9_]{3,80}" title="3 至 80 个英文字母、数字或下划线"></label>
+      <label>密码 <input name="password" type="password" autocomplete="current-password" required minlength="8" maxlength="72"></label>
+      <button type="submit" value="login">登录</button>
+      <button type="submit" value="register">注册</button>
+    </form>
+    <button type="button" id="logout" hidden>退出登录</button>
+    <p id="account-feedback" role="status"></p>
+  </dialog>
+
+  <dialog id="memory-dialog" class="dialog" aria-labelledby="memory-title">
+    <div class="dialog-heading">
+      <h2 id="memory-title">事项记忆</h2>
+      <form method="dialog"><button class="icon-button" aria-label="关闭事项记忆"><svg class="icon" aria-hidden="true"><use href="#icon-close"/></svg></button></form>
+    </div>
+    <p id="memory-feedback" role="status"></p>
+    <div id="memory-proposal" hidden></div>
+    <ul id="memory-list" class="memory-list"></ul>
+  </dialog>
 
   <dialog id="clear-dialog" class="dialog" aria-labelledby="clear-title">
     <form method="dialog">

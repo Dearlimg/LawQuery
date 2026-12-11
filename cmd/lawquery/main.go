@@ -100,7 +100,10 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	case !errors.Is(embeddingErr, config.ErrEmbeddingKeyMissing):
 		return embeddingErr
 	}
-	service := consultation.New(workspace.MeteredModel{Usage: usage, Model: model}, repository, limits, logger)
+	if model != nil {
+		model = workspace.MeteredModel{Usage: usage, Model: model}
+	}
+	service := consultation.New(model, repository, limits, logger)
 	router := controller.New(controller.Dependencies{
 		MySQL:    migrations.CheckMySQL(mysql),
 		Redis:    func(ctx context.Context) error { return cache.Ping(ctx).Err() },

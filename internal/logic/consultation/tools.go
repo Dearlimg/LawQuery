@@ -23,18 +23,21 @@ const (
 )
 
 type runState struct {
-	source   Corpus
-	snapshot corpus.Snapshot
-	byQuery  map[string][]corpus.Citation
-	byID     map[string]corpus.Citation
-	read     map[string]bool
-	order    []string
+	source       Corpus
+	snapshot     corpus.Snapshot
+	byQuery      map[string][]corpus.Citation
+	byID         map[string]corpus.Citation
+	read         map[string]bool
+	order        []string
+	mathFacts    map[string]calculationFact
+	calculations map[string]calculation
 }
 
 func newRunState(source Corpus, snapshot corpus.Snapshot) *runState {
 	return &runState{
 		source: source, snapshot: snapshot, byQuery: make(map[string][]corpus.Citation),
 		byID: make(map[string]corpus.Citation), read: make(map[string]bool), order: []string{},
+		mathFacts: make(map[string]calculationFact), calculations: make(map[string]calculation),
 	}
 }
 
@@ -62,6 +65,19 @@ func (s *runState) tools() []agent.Tool {
 		},
 		{
 			Definition: agent.Definition{
+				Name:        calculateValues,
+				Description: "按本轮可计算事实编号求自然日间隔（按起止顺序）或人民币金额总和。返回来源及口径。",
+				Parameters: json.RawMessage(fmt.Sprintf(`{
+					"type":"object","additionalProperties":false,"required":["issue_id","operation","fact_ids"],
+					"properties":{"issue_id":{"type":"string","minLength":1,"maxLength":%d},
+						"operation":{"enum":[%q,%q]},"fact_ids":{"type":"array","minItems":2,"maxItems":%d,
+						"uniqueItems":true,"items":{"type":"string"}}}}`,
+					maxIssueIDRunes, calendarDays, sumAmounts, maxMathFacts)),
+			},
+			Run: s.calculate,
+		},
+		{
+			Definition: agent.Definition{
 				Name: submitAnswer, Description: "独立提交最终争点。answered 的引用必须来自本轮 get_evidence。",
 				Parameters: json.RawMessage(fmt.Sprintf(`{
 					"type":"object","additionalProperties":false,"required":["issues"],
@@ -69,10 +85,13 @@ func (s *runState) tools() []agent.Tool {
 						"type":"object","additionalProperties":false,"required":["status","text","citation_ids"],
 						"properties":{"status":{"enum":[%q,%q,%q,%q,%q]},
 							"text":{"type":"string","maxLength":%d},
-							"citation_ids":{"type":"array","maxItems":%d,"uniqueItems":true,"items":{"type":"string"}}}
+							"citation_ids":{"type":"array","maxItems":%d,"uniqueItems":true,"items":{"type":"string"}},
+							"issue_id":{"type":"string","minLength":1,"maxLength":%d},
+							"calculation_ids":{"type":"array","maxItems":%d,"uniqueItems":true,"items":{"type":"string"}}}
 					}}}
 				}`, maxIssues, status.Answered, status.NeedsClarification, status.NeedsReview,
-					status.OutOfScope, status.InsufficientEvidence, maxIssueRunes, maxCitations)),
+					status.OutOfScope, status.InsufficientEvidence, maxIssueRunes, maxCitations,
+					maxIssueIDRunes, maxCalculations)),
 			},
 			Run: s.submit, Terminal: true,
 		},
@@ -140,12 +159,26 @@ type submittedAnswer struct {
 }
 
 func (s *runState) submit(_ context.Context, args json.RawMessage) (json.RawMessage, error) {
-	var answer submittedAnswer
-	if err := json.Unmarshal(args, &answer); err != nil || len(answer.Issues) == 0 {
+	var input struct {
+		Issues []struct {
+			Issue
+			IssueID        string   `json:"issue_id"`
+			CalculationIDs []string `json:"calculation_ids"`
+		} `json:"issues"`
+	}
+	if err := json.Unmarshal(args, &input); err != nil || len(input.Issues) == 0 {
 		return nil, agent.Rejection{Code: status.InvalidArguments}
 	}
-	for index := range answer.Issues {
-		item := &answer.Issues[index]
+	answer := submittedAnswer{Issues: make([]Issue, 0, len(input.Issues))}
+	issueIDs := make(map[string]bool)
+	for _, submitted := range input.Issues {
+		item := submitted.Issue
+		if submitted.IssueID != "" {
+			if issueIDs[submitted.IssueID] {
+				return nil, agent.Rejection{Code: status.InvalidArguments}
+			}
+			issueIDs[submitted.IssueID] = true
+		}
 		hasStatute := false
 		for _, id := range item.CitationIDs {
 			if !s.read[id] {
@@ -175,6 +208,14 @@ func (s *runState) submit(_ context.Context, args json.RawMessage) (json.RawMess
 		default:
 			return nil, agent.Rejection{Code: status.InvalidArguments}
 		}
+		for _, id := range submitted.CalculationIDs {
+			computed, exists := s.calculations[id]
+			if !exists || computed.IssueID != submitted.IssueID || item.Status != status.Answered {
+				return nil, agent.Rejection{Code: status.InvalidArguments}
+			}
+			item.Text += "\n\n" + computed.display()
+		}
+		answer.Issues = append(answer.Issues, item)
 	}
 	return json.Marshal(answer)
 }

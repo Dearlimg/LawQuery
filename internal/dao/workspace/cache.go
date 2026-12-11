@@ -81,16 +81,3 @@ return 0
 func (c *Cache) Release(ctx context.Context, subject string, run Run) error {
 	return releaseLease.Run(ctx, c.redis, []string{c.leaseKey(subject, run.ConversationID)}, run.ID).Err()
 }
-
-func (c *Cache) preCancelKey(subject string, key [32]byte) string {
-	return cachePrefix + "stop:" + subject + ":" + hex.EncodeToString(key[:])
-}
-
-func (c *Cache) preCancel(ctx context.Context, subject string, key [32]byte) error {
-	return c.redis.Set(ctx, c.preCancelKey(subject, key), "1", preCancelTTL).Err()
-}
-
-func (c *Cache) wasCancelled(ctx context.Context, subject string, key [32]byte) (bool, error) {
-	count, err := c.redis.Exists(ctx, c.preCancelKey(subject, key)).Result()
-	return count > 0, err
-}

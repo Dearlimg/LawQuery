@@ -3,14 +3,17 @@ package corpus_test
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -31,31 +34,65 @@ const (
 	rentalQuestion = "房东不归还押金怎么办"
 	rentalLaw      = "住房租赁条例"
 	depositArticle = "10"
+	historicalLaw  = "验收样例法规"
+	transitionLaw  = "验收样例过渡规定"
+	caseTitleMark  = "《学法典读案例答问题》"
+	faqTitleMark   = "负责人就《住房租赁条例》答记者问"
 )
 
 type exampleEmbedding struct {
 	documents, queries atomic.Int32
+	interrupt          error
+	invalidVector      bool
 }
 
 func (e *exampleEmbedding) Embed(_ context.Context, text string, kind embedding.Kind) ([]float32, error) {
-	values := make([]float32, embedding.Dimensions)
+	dimension := 1
 	if kind == embedding.Query {
 		e.queries.Add(1)
-		values[0] = 1
+		switch text {
+		case rentalQuestion:
+			dimension = 0
+		case "租赁案例召回夹具":
+			dimension = 2
+		case "租赁问答召回夹具":
+			dimension = 3
+		case "修订条文召回夹具":
+			dimension = 4
+		case transitionLaw:
+			dimension = 5
+		}
 	} else {
-		e.documents.Add(1)
-		if strings.Contains(text, rentalLaw+" · 第10条") {
-			values[0] = 1
-		} else {
-			values[1] = 1
+		if e.documents.Add(1) == 2 {
+			if e.interrupt != nil {
+				return nil, e.interrupt
+			}
+			if e.invalidVector {
+				return []float32{1}, nil
+			}
+		}
+		switch {
+		case strings.HasPrefix(text, rentalLaw+" · 第10条"):
+			dimension = 0
+		case strings.HasPrefix(text, caseTitleMark):
+			dimension = 2
+		case strings.Contains(text, faqTitleMark):
+			dimension = 3
+		case strings.HasPrefix(text, historicalLaw+" · 第2条"):
+			dimension = 4
+		case strings.HasPrefix(text, transitionLaw):
+			dimension = 5
 		}
 	}
+	values := make([]float32, embedding.Dimensions)
+	values[dimension] = 1
 	return values, nil
 }
 
-type depositModel struct{}
+type depositModel struct{ calls atomic.Int32 }
 
-func (depositModel) Complete(_ context.Context, request agent.Request) (agent.Response, error) {
+func (m *depositModel) Complete(_ context.Context, request agent.Request) (agent.Response, error) {
+	m.calls.Add(1)
 	message := request.Messages[len(request.Messages)-1]
 	var name string
 	var arguments []byte
@@ -131,11 +168,13 @@ func TestM2RentalIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	profile := embedding.Profile{Endpoint: "https://example.org/embedding", Model: "rental-fixture", Dimensions: embedding.Dimensions}
+	profile := embedding.Profile{
+		Endpoint: "https://example.org/embedding", Model: "rental-fixture-" + rand.Text(), Dimensions: embedding.Dimensions,
+	}
 	encoder := &exampleEmbedding{}
 	publisher := corpus.NewPublisher(mysql, postgres)
 	options := corpus.ImportOptions{VerifiedOn: verifiedDate, Reviewer: "integration-test", Profile: profile}
-	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
 	report, err := publisher.Import(ctx, bytes.NewReader(corpusFile), options, encoder)
 	if err != nil || report.Documents != 4 || report.Passages != 19 || report.Manifest == "" {
@@ -146,7 +185,12 @@ func TestM2RentalIntegration(t *testing.T) {
 	if err != nil || repeat.ReleaseID != report.ReleaseID || report.Manifest != repeat.Manifest || encoder.documents.Load() != firstDocumentCalls {
 		t.Fatalf("idempotent import failed: %+v, %v", repeat, err)
 	}
-	if err = publisher.Activate(ctx, report.ReleaseID, 0); err != nil {
+	var initialActive int64
+	if err := mysql.QueryRowContext(ctx, `
+SELECT COALESCE(release_id, 0) FROM active_corpus_release WHERE singleton_id = 1`).Scan(&initialActive); err != nil {
+		t.Fatal(err)
+	}
+	if err = publisher.Activate(ctx, report.ReleaseID, initialActive); err != nil {
 		t.Fatal(err)
 	}
 
@@ -165,7 +209,8 @@ func TestM2RentalIntegration(t *testing.T) {
 	if err != nil || len(sources) != 1 || sources[0].Article != depositArticle || encoder.queries.Load() != 0 {
 		t.Fatalf("exact lookup or date boundary failed: %+v %v", sources, err)
 	}
-	service := consultation.New(depositModel{}, repository, agent.DefaultLimits(), nil)
+	model := &depositModel{}
+	service := consultation.New(model, repository, agent.DefaultLimits(), nil)
 	server := httptest.NewServer(controller.New(controller.Dependencies{}, controller.WithConsultations(service)))
 	defer server.Close()
 	jar, _ := cookiejar.New(nil)
@@ -204,7 +249,7 @@ func TestM2RentalIntegration(t *testing.T) {
 	}
 
 	exact := call("exact", `{"mode":"source_lookup","statute_name":"住房租赁条例","article":"第十条"}`)
-	if exact.Status != status.SourceLookup || len(exact.Citations) != 1 || encoder.queries.Load() != 0 {
+	if exact.Status != status.SourceLookup || len(exact.Citations) != 1 || encoder.queries.Load() != 0 || model.calls.Load() != 0 {
 		t.Fatalf("source route: %+v", exact)
 	}
 	answer := call("semantic", `{"message":"`+rentalQuestion+`"}`)
@@ -213,20 +258,67 @@ func TestM2RentalIntegration(t *testing.T) {
 		t.Fatalf("semantic grounded answer: %+v, query calls %d", answer, encoder.queries.Load())
 	}
 
-	if os.Getenv("LAWQUERY_BROWSER_PACKAGE") != "" {
-		command := exec.CommandContext(ctx, "node", "testdata/m2-citations.cjs", server.URL)
-		output, err := command.CombinedOutput()
-		if err != nil {
-			t.Fatalf("browser citation check: %v\n%s", err, output)
-		}
-		t.Log(string(output))
+	for _, fixture := range []struct{ kind, keyword, title string }{
+		{kind: corpus.DocumentStatute, keyword: rentalQuestion, title: rentalLaw},
+		{kind: corpus.DocumentCase, keyword: "租赁案例召回夹具", title: caseTitleMark},
+		{kind: corpus.DocumentFAQ, keyword: "租赁问答召回夹具", title: faqTitleMark},
+	} {
+		t.Run(fixture.kind, func(t *testing.T) {
+			found, err := repository.Find(ctx, snapshot, corpus.Query{Keyword: fixture.keyword})
+			if err != nil || len(found) == 0 {
+				t.Fatalf("semantic lookup: %+v %v", found, err)
+			}
+			for _, citation := range found {
+				if citation.DocumentType != fixture.kind || !strings.Contains(citation.Title, fixture.title) {
+					t.Fatalf("unexpected semantic candidate: %+v", citation)
+				}
+			}
+		})
 	}
 
-	previousOptions := options
-	previousOptions.VerifiedOn = "2026-12-09"
-	second, err := publisher.Import(ctx, bytes.NewReader(corpusFile), previousOptions, encoder)
-	if err != nil || second.ReleaseID == report.ReleaseID {
-		t.Fatalf("second snapshot: %+v %v", second, err)
+	history, err := os.ReadFile("testdata/m2-history.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidate := bytes.Join([][]byte{corpusFile, history}, []byte("\n"))
+	assertUnpublished := func(release int64) {
+		t.Helper()
+		if err := publisher.Activate(ctx, release, report.ReleaseID); err == nil {
+			t.Fatal("publication accepted an interrupted build")
+		}
+		var count int
+		if err := postgres.QueryRowContext(ctx, `SELECT COUNT(*) FROM passage_vectors WHERE release_id = $1`, release).
+			Scan(&count); err != nil || count != 0 {
+			t.Fatalf("interrupted build persisted %d vectors: %v", count, err)
+		}
+		current, err := repository.Active(ctx)
+		if err != nil || current != snapshot {
+			t.Fatalf("interrupted build changed active snapshot: %+v %v", current, err)
+		}
+		found, err := repository.Find(ctx, current, corpus.Query{Keyword: rentalQuestion})
+		if err != nil || len(found) != 1 || found[0] != exact.Citations[0] {
+			t.Fatalf("prior active snapshot is unqueryable: %+v %v", found, err)
+		}
+	}
+	interrupted := errors.New("fixture embedding interrupted after one completed document")
+	fault := &exampleEmbedding{interrupt: interrupted}
+	partial, err := publisher.Import(ctx, bytes.NewReader(candidate), options, fault)
+	missingCandidate := partial.ReleaseID <= 0 || partial.ReleaseID == report.ReleaseID || partial.Manifest == ""
+	if !errors.Is(err, interrupted) || fault.documents.Load() != 2 || missingCandidate {
+		t.Fatalf("expected interrupted candidate build: %+v %v", partial, err)
+	}
+	assertUnpublished(partial.ReleaseID)
+
+	// The first vector is inserted before validation of the malformed second one rolls the transaction back.
+	malformed, err := publisher.Import(ctx, bytes.NewReader(candidate), options, &exampleEmbedding{invalidVector: true})
+	if err == nil || !strings.Contains(err.Error(), "vector dimensions") || malformed.ReleaseID != partial.ReleaseID {
+		t.Fatalf("expected vector write rollback: %+v %v", malformed, err)
+	}
+	assertUnpublished(malformed.ReleaseID)
+
+	second, err := publisher.Import(ctx, bytes.NewReader(candidate), options, encoder)
+	if err != nil || second.ReleaseID != partial.ReleaseID || second.Manifest != partial.Manifest || second.Passages != 24 {
+		t.Fatalf("second snapshot after retry: %+v %v", second, err)
 	}
 	if err := publisher.Activate(ctx, second.ReleaseID, 0); err == nil {
 		t.Fatal("publication accepted a stale active release")
@@ -237,6 +329,95 @@ func TestM2RentalIntegration(t *testing.T) {
 	if sources, err := repository.Find(ctx, snapshot, query); err != nil || len(sources) != 1 ||
 		sources[0].VersionID != exact.Citations[0].VersionID {
 		t.Fatalf("an already pinned lookup followed the new release: %+v %v", sources, err)
+	}
+	current, err := repository.Active(ctx)
+	if err != nil || current.ID != strconv.FormatInt(second.ReleaseID, 10) {
+		t.Fatalf("retried snapshot did not become active: %+v %v", current, err)
+	}
+	const precedingArticle = "第一条　这是验收夹具。\n"
+	const oldExcerpt = "第二条　旧版要求七日内办理。"
+	const newExcerpt = "第二条　新版要求三日内办理。"
+	type browserLookup struct {
+		Date string `json:"date"`
+		corpus.Citation
+	}
+	browserHistory := []browserLookup{}
+	for _, fixture := range []struct{ date, version, excerpt, url string }{
+		{date: "2025-06-30", version: "old", excerpt: oldExcerpt, url: "https://example.org/m2-fixture/old"},
+		{date: "2025-07-01", version: "new", excerpt: newExcerpt, url: "https://example.org/m2-fixture/new"},
+		{date: "2025-07-02", version: "new", excerpt: newExcerpt, url: "https://example.org/m2-fixture/new"},
+	} {
+		beforeQueries, beforeModel := encoder.queries.Load(), model.calls.Load()
+		result := call("history-"+fixture.date, fmt.Sprintf(
+			`{"mode":"source_lookup","statute_name":%q,"article":"第二条","applicable_date":%q}`,
+			historicalLaw, fixture.date,
+		))
+		if result.Status != status.SourceLookup || len(result.Citations) != 1 {
+			t.Fatalf("%s historical exact lookup: %+v", fixture.date, result)
+		}
+		if encoder.queries.Load() != beforeQueries || model.calls.Load() != beforeModel {
+			t.Fatalf("%s historical exact lookup used a model", fixture.date)
+		}
+		citation := result.Citations[0]
+		var version string
+		if err := mysql.QueryRowContext(ctx, `SELECT official_version_key FROM document_versions WHERE id = ?`,
+			citation.VersionID).Scan(&version); err != nil || version != fixture.version {
+			t.Fatalf("%s citation version = %q, want %q: %v", fixture.date, version, fixture.version, err)
+		}
+		if citation.Title != historicalLaw || citation.Article != "2" || citation.SourceURL != fixture.url ||
+			citation.Excerpt != fixture.excerpt || citation.StartByte != len(precedingArticle) ||
+			citation.EndByte != len(precedingArticle)+len(fixture.excerpt) {
+			t.Fatalf("%s incorrect title, source or UTF-8 range: %+v", fixture.date, citation)
+		}
+		found, err := repository.Find(ctx, current, corpus.Query{
+			Keyword: "修订条文召回夹具", ApplicableDate: fixture.date,
+		})
+		if err != nil || len(found) != 1 || found[0] != citation {
+			t.Fatalf("%s semantic recall disagrees with API citation: %+v %v", fixture.date, found, err)
+		}
+		browserHistory = append(browserHistory, browserLookup{Date: fixture.date, Citation: citation})
+	}
+	transition := call("transition", fmt.Sprintf(
+		`{"mode":"source_lookup","statute_name":%q,"article":"第一条"}`, transitionLaw,
+	))
+	if transition.Status != status.NeedsClarification || len(transition.Citations) != 0 {
+		t.Fatalf("unspecified transition rule should require clarification: %+v", transition)
+	}
+	if found, err := repository.Find(ctx, current, corpus.Query{Keyword: transitionLaw}); err != nil || len(found) != 0 {
+		t.Fatalf("semantic/literal lookup accepted a transition rule: %+v %v", found, err)
+	}
+	for _, region := range []struct{ code, title string }{
+		{code: "CN-11", title: "验收样例地区甲规定"},
+		{code: "CN-31", title: "验收样例地区乙规定"},
+	} {
+		record, _, _ := bytes.Cut(history, []byte("\n"))
+		local := strings.NewReplacer(`"CN"`, strconv.Quote(region.code), historicalLaw, region.title).Replace(string(record))
+		invalid, err := publisher.Import(ctx, strings.NewReader(local), options, encoder)
+		if !errors.Is(err, corpus.ErrInvalidCorpus) || invalid.ReleaseID != 0 || len(invalid.Problems) != 1 ||
+			!strings.Contains(invalid.Problems[0].Message, "法域") {
+			t.Fatalf("unsupported jurisdiction %s passed intake: %+v %v", region.code, invalid, err)
+		}
+		result := call("region-"+region.code, fmt.Sprintf(
+			`{"mode":"source_lookup","statute_name":%q,"article":"第二条"}`, region.title,
+		))
+		if result.Status != status.InsufficientEvidence || len(result.Citations) != 0 {
+			t.Fatalf("unsupported jurisdiction %s unexpectedly found sources: %+v", region.code, result)
+		}
+	}
+	if os.Getenv("LAWQUERY_BROWSER_PACKAGE") != "" {
+		// Independent HTTP and browser callers each get the application's normal request allowance.
+		browserServer := httptest.NewServer(controller.New(controller.Dependencies{}, controller.WithConsultations(service)))
+		defer browserServer.Close()
+		expected, err := json.Marshal(browserHistory)
+		if err != nil {
+			t.Fatal(err)
+		}
+		command := exec.CommandContext(ctx, "node", "testdata/m2-citations.cjs", browserServer.URL+"/workspace", string(expected))
+		output, err := command.CombinedOutput()
+		if err != nil {
+			t.Fatalf("browser citation check: %v\n%s", err, output)
+		}
+		t.Log(string(output))
 	}
 	version := exact.Citations[0].VersionID
 	if _, err := mysql.ExecContext(ctx, "UPDATE document_versions SET withdrawn_at = UTC_TIMESTAMP(6) WHERE id = ?", version); err != nil {

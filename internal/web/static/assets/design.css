@@ -1,0 +1,44 @@
+:root {
+  color-scheme: light;
+  font-family: "Inter", "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --serif: "Iowan Old Style", "Songti SC", "Noto Serif SC", "STSong", SimSun, Georgia, serif;
+  --ink: #20291f;
+  --muted: #515c50;
+  --soft: #5f695d;
+  --accent: #304737;
+  --accent-dark: #293b2c;
+  --accent-light: #e5e9dc;
+  --paper: #f6f4ec;
+  --paper-deep: #eeece1;
+  --surface: #faf8f0;
+  --panel: #fffdf6;
+  --line: #dbded0;
+  --line-strong: #b8c0b0;
+  --ease-out: cubic-bezier(.2, .75, .3, 1);
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+[hidden] { display: none !important; }
+:focus-visible { outline: 2px solid #6a805a; outline-offset: 4px; }
+
+.wordmark {
+  display: inline-flex;
+  align-items: center;
+  gap: .65rem;
+  color: inherit;
+  font: 500 1.6rem / 1 Georgia, serif;
+  letter-spacing: -.055em;
+  text-decoration: none;
+}
+
+.seal {
+  display: inline-grid;
+  place-items: center;
+  width: 1.8rem;
+  height: 1.8rem;
+  border-radius: 50%;
+  color: var(--paper);
+  background: var(--ink);
+  font: 400 1.15rem / 1 Georgia, serif;
+  letter-spacing: 0;
+}

@@ -157,6 +157,15 @@ func (s *Service) RunWithProgress(ctx context.Context, input Input, history []Tu
 		}})
 		contextHistory = append(withFacts, contextHistory[1:]...)
 	}
+	if facts := currentCalculationFacts(input.Message); len(facts) > 0 {
+		for _, fact := range facts {
+			state.mathFacts[fact.ID] = fact
+		}
+		encoded, _ := json.Marshal(facts)
+		contextHistory = append(contextHistory, []agent.Message{{
+			Role: agent.RoleUser, Content: factMessageLabel + string(encoded),
+		}})
+	}
 	run := runner.Run(ctx, agent.Message{Role: agent.RoleUser, Content: input.Message}, contextHistory, func(event agent.Event) {
 		logEvent(event)
 		if event.Kind != agent.EventTool || event.Code != status.OK {
@@ -257,6 +266,8 @@ const systemPrompt = `你是 LawQuery，服务范围为中国大陆的劳动争�
 先判断需澄清的事实（如时间、地区与争议点），再用 search_statutes 查找候选条文并用 get_evidence 查看引用原文。
 引用以本轮审核资料为限，结论必须有审核法条支撑。案例和官方问答只作辅助说明。不能从对话历史、模型记忆或未核验资料生成个案结论。
 用户所说的事实应注明是用户陈述。日期或地域影响适用规则时，用已知事实筛选；无法确认时追问或给出有明确适用条件的说明。
+需要计算时，只能通过 calculate_values 使用本轮列出的事实编号，并为争点指定 issue_id。日期按起始日、结束日顺序传入。金额须有明确人民币单位和正负号，事项对应不清或用户陈述冲突时先追问。
+计算结果用于说明自然日间隔或金额总和。法定期限、赔偿或退款的适用条件仍须核对法条。最终引用计算时提交同一 issue_id 和 calculation_ids，由系统展示数字、单位、口径和来源，正文不要重复数字。
 同一轮可提出多个争点。缺少必要事实时以 needs_clarification 提出问题；缺少法条时用 insufficient_evidence；
 遇到不明确的效力或适用问题用 needs_review；范围外用 out_of_scope。
 最终单独调用 submit_answer，包含 issues 数组。answered 必须有本轮已查阅的 citation_ids，并写出适用条件。
