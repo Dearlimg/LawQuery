@@ -124,12 +124,15 @@ func (s *Service) run(ctx context.Context, input Input, history []Turn, progress
 	input, valid := input.Normalize()
 	result = Result{RunID: rand.Text(), Route: input.Mode, Issues: []Issue{}, Citations: []corpus.Citation{}}
 	var tokens int
-	streamedText := false
+	var bridge *streamBridge
 	defer func() {
 		if emit == nil || !emit.Enabled() {
 			return
 		}
-		if !streamedText {
+		if bridge == nil || !bridge.matchesResult(result) {
+			if bridge != nil {
+				bridge.discardPreview()
+			}
 			EmitFallbackAnswer(emit, result)
 		}
 		EmitResult(emit, result, code, tokens, false)
@@ -137,6 +140,9 @@ func (s *Service) run(ctx context.Context, input Input, history []Turn, progress
 	prepared, _ := ctx.Value(preparedRunKey{}).(PreparedRun)
 	if prepared.ID != "" {
 		result.RunID = prepared.ID
+	}
+	if emit != nil {
+		emit.SetRunID(result.RunID)
 	}
 	if !valid {
 		return result, status.BadRequest
@@ -192,9 +198,8 @@ func (s *Service) run(ctx context.Context, input Input, history []Turn, progress
 	if _, supports := s.model.(agent.StreamingModel); !supports {
 		useStream = false
 	}
-	var bridge *streamBridge
 	if useStream {
-		bridge = newStreamBridge(emit, &streamedText)
+		bridge = newStreamBridge(emit)
 		emit.Start(StreamModeLive, false)
 	} else if emit != nil && emit.Enabled() {
 		emit.Start(StreamModeDegraded, false)

@@ -543,6 +543,7 @@ class StreamView {
       case 'text-start': this.onTextStart(part); break;
       case 'text-delta': this.onTextDelta(part); break;
       case 'text-end': this.onTextEnd(part); break;
+      case 'text-reset': this.onTextReset(); break;
       case 'issue-meta': this.onIssueMeta(part); break;
       case 'citation': this.onCitation(part); break;
       case 'error': this.onError(part); break;
@@ -598,7 +599,10 @@ class StreamView {
       this.timeline.append(node);
       this.steps.set(id, node);
     }
-    if (done) node.classList.add('is-done');
+    if (done) {
+      node.classList.add('is-done');
+      if (part.state === 'failed') node.append(element('span', 'stream-hint', '调用失败'));
+    }
   }
 
   onToolStart(part) {
@@ -689,9 +693,10 @@ class StreamView {
     if (this.answers.has(index)) return;
     const block = element('div', 'stream-answer');
     const body = element('div', 'issue-text');
-    block.append(body);
+    const draft = element('small', 'stream-hint', '正在核验答复');
+    block.append(draft, body);
     this.timeline.append(block);
-    this.answers.set(index, { block, body, text: '', citationIds: [] });
+    this.answers.set(index, { block, body, draft, text: '', citationIds: [] });
     maybeScroll();
   }
 
@@ -709,9 +714,16 @@ class StreamView {
     if (answer) answer.block.classList.add('is-done');
   }
 
+  onTextReset() {
+    this.queue.length = 0;
+    for (const answer of this.answers.values()) answer.block.remove();
+    this.answers.clear();
+  }
+
   onIssueMeta(part) {
     const answer = this.answers.get(Number.isInteger(part.issueIndex) ? part.issueIndex : 0);
     if (!answer) return;
+    answer.draft.remove();
     answer.citationIds = part.citationIds || [];
     const label = issueLabels.get(part.code);
     if (label && !answer.block.querySelector('.issue-title')) {
@@ -810,6 +822,13 @@ class StreamView {
   finalize(result) {
     this.flush();
     if (!this.usedParts) return false;
+    const issues = result.issues || [];
+    // The persisted result takes precedence after cancellation or reconnect.
+    if (issues.length !== this.answers.size ||
+        issues.some((issue, index) => this.answers.get(index)?.text !== issue.text)) {
+      this.onTextReset();
+      return false;
+    }
     if (!this.citations.length && result && result.citations && result.citations.length) {
       this.onCitation({ citations: result.citations, verifiedOn: result.verified_on });
     }

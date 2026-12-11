@@ -44,10 +44,11 @@ LawQuery 是面向中国大陆劳动争议和民事合同纠纷的毕业设计�
 | 流开始后重试或降级回非流式 | 会造成工具重复执行。现在只在「尚未收到任何 chunk」前重试；`RunStream` 的降级回 `Complete` 也只在未流式化时发生。 | `TestStreamRetriesOnlyBeforeFirstChunk`、`TestStreamDoesNotRetryAfterChunksArrived` |
 | SSE 断线后从头重跑咨询 | 现在用 `id:` 单调序号加内存事件日志 `streamLog`，`Last-Event-ID` 头或 `last_event_id` 查询参数只补发增量帧，不重启 run。 | `TestConsultationResumeFromLastEventID` |
 | 未携带 `thinking:{\"type\":\"disabled\"}` 请求 `deepseek-flash` | 真机对照实验返回约 89KB 英文 `reasoning_content`；带上该参数后 `reasoningChunks=0`，证明配置生效。思考区只展示状态摘要与折叠摘要，不暴露原始长思维链。 | `stream probe live` 对照实验、`TestStreamReassemblesToolCallsIncrementally` |
+| 模型先提交含无效引用的草稿，再修正，或连续两次提交失败 | SSE 曾把两次文本拼成一个答案，还把原始推理和工具参数发给浏览器。每个模型轮次现在独立解析，拒绝时用 `text-reset` 撤回草稿，最终以服务校验和持久化后的结果为准。 | `TestStreamDiscardsRejectedDraftBeforeCorrectedAnswer`、`TestLiveConsultationTypedPartStream` |
 
 ## 待实测
 
-- 注入真实 `EMBEDDING_API_KEY` 后验证租赁语料的实际召回，再用正式评测集校准阈值和耗时。
+- 用正式评测集校准向量距离阈值，记录召回率与耗时分布。
 
 ## 已实测（2026-12-10）
 

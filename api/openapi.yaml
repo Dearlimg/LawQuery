@@ -137,9 +137,11 @@ paths:
                   plus `data: <json>`; the first frame also carries
                   `retry: 3000`. A `: ping` comment frame keeps the connection
                   alive every 15s, and `data: [DONE]` is the end sentinel.
-                  The id is strictly increasing; a reconnect with
-                  Last-Event-ID (or last_event_id query) replays only frames
-                  with a greater id without restarting the run. The response
+                  The id increases within each stream. The in-memory
+                  consultation route can resume incremental frames with
+                  Last-Event-ID (or last_event_id). The persistent workspace
+                  route supports same-key replay of the stored result.
+                  The response
                   header X-LawQuery-Stream: v1 marks this protocol.
 
                   Each data field is one typed-part JSON object, following
@@ -147,9 +149,8 @@ paths:
                   Lifecycle: start -> start-step -> *-start -> *-delta* ->
                   *-end -> finish-step -> finish -> [DONE]. Part types:
                   start, start-step, finish-step, status,
-                  reasoning-start / reasoning-delta / reasoning-end,
-                  text-start / text-delta / text-end,
-                  tool-input-start / tool-input-delta /
+                  text-start / text-delta / text-end / text-reset,
+                  tool-input-start /
                   tool-input-available / tool-output-available,
                   retrieval-start / source-document / retrieval-summary,
                   issue-meta, citation, error, finish. Parts correlate via
@@ -157,7 +158,10 @@ paths:
                   queryId and issueIndex. mode is live, degraded or replay;
                   a fatal error part terminates the run. Answer text arriving
                   inside tool arguments is normalized to text-delta and the
-                  raw arguments are never echoed, to avoid leaking input.
+                  stream omits raw arguments, reasoning, and assistant prose.
+                  Text deltas are a preview until validation. On text-reset,
+                  discard all draft answer blocks and queued text for the
+                  matching messageId. Later parts supply the replacement.
 
                   Backward compatibility: every status part also emits a
                   legacy `event: progress` frame with a stage (accepted,

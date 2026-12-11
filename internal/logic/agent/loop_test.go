@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"reflect"
 	"testing"
 	"time"
@@ -148,4 +149,54 @@ func call(id, name, args string) Call {
 
 func toolResponse(calls ...Call) Response {
 	return Response{Message: Message{Role: "assistant", ToolCalls: calls}}
+}
+
+type failingStreamModel struct {
+	stream    func() error
+	completes int
+}
+
+func (m *failingStreamModel) Stream(context.Context, Request, func(Chunk)) (Response, error) {
+	return Response{}, m.stream()
+}
+
+func (m *failingStreamModel) Complete(context.Context, Request) (Response, error) {
+	m.completes++
+	return Response{}, status.ErrQuotaExhausted
+}
+
+func TestStreamFallbackHonorsCancellationAndQuota(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		want     status.Code
+		fallback int
+	}{
+		{name: "provider failure", want: status.QuotaExhausted, fallback: 1},
+		{name: "quota refusal", want: status.QuotaExhausted},
+		{name: "cancellation", want: status.UserCancelled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			model := &failingStreamModel{stream: func() error {
+				switch tc.name {
+				case "cancellation":
+					cancel()
+					return ctx.Err()
+				case "quota refusal":
+					return status.ErrQuotaExhausted
+				default:
+					return errors.New("stream unavailable")
+				}
+			}}
+			runner, err := New(model, nil, DefaultLimits())
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := runner.RunStream(ctx, Message{Role: RoleUser, Content: "example"}, nil, nil, func(Chunk) {})
+			if got.StopReason != tc.want || model.completes != tc.fallback {
+				t.Fatalf("stop reason %q, fallback calls %d", got.StopReason, model.completes)
+			}
+		})
+	}
 }

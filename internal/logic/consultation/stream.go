@@ -29,6 +29,7 @@ const (
 	PartTextStart           = "text-start"
 	PartTextDelta           = "text-delta"
 	PartTextEnd             = "text-end"
+	PartTextReset           = "text-reset"
 	PartToolInputStart      = "tool-input-start"
 	PartToolInputDelta      = "tool-input-delta"
 	PartToolInputAvailable  = "tool-input-available"
@@ -177,21 +178,13 @@ func (e *Emitter) StartStep(stepID, label string) {
 	e.Emit(Part{Type: PartStartStep, StepID: stepID, Label: label, State: StateRunning})
 }
 
-func (e *Emitter) FinishStep(stepID string, duration time.Duration, tokens int) {
-	e.Emit(Part{Type: PartFinishStep, StepID: stepID, State: StateDone,
+func (e *Emitter) FinishStep(stepID string, duration time.Duration, tokens int, code status.Code) {
+	state := StateDone
+	if code != status.OK {
+		state = StateFailed
+	}
+	e.Emit(Part{Type: PartFinishStep, StepID: stepID, State: state, Code: string(code),
 		DurationMS: duration.Milliseconds(), Tokens: tokens})
-}
-
-func (e *Emitter) ReasoningStart(id string) {
-	e.Emit(Part{Type: PartReasoningStart, ReasoningID: id, State: StateRunning})
-}
-
-func (e *Emitter) ReasoningDelta(id, delta string) {
-	e.Emit(Part{Type: PartReasoningDelta, ReasoningID: id, Delta: delta})
-}
-
-func (e *Emitter) ReasoningEnd(id string, tokens int) {
-	e.Emit(Part{Type: PartReasoningEnd, ReasoningID: id, State: StateDone, Tokens: tokens})
 }
 
 func (e *Emitter) TextStart(issueIndex int) {
@@ -208,10 +201,6 @@ func (e *Emitter) TextEnd(issueIndex int) {
 
 func (e *Emitter) ToolInputStart(toolCallID, toolName string) {
 	e.Emit(Part{Type: PartToolInputStart, ToolCallID: toolCallID, ToolName: toolName, State: StateRunning})
-}
-
-func (e *Emitter) ToolInputDelta(toolCallID, delta string) {
-	e.Emit(Part{Type: PartToolInputDelta, ToolCallID: toolCallID, Delta: delta})
 }
 
 func (e *Emitter) ToolInputAvailable(toolCallID, toolName string, input any) {

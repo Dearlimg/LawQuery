@@ -21,11 +21,12 @@ const (
 	maxToolName         = 64
 	maxTerminalAttempts = 2
 
-	EventStart     = "start"
-	EventModel     = "model"
-	EventToolStart = "tool_start"
-	EventTool      = "tool"
-	EventFinish    = "finish"
+	EventStart      = "start"
+	EventModelStart = "model_start"
+	EventModel      = "model"
+	EventToolStart  = "tool_start"
+	EventTool       = "tool"
+	EventFinish     = "finish"
 )
 
 type registeredTool struct {
@@ -141,6 +142,7 @@ func (r *Runner) run(
 		history = history[kept:]
 
 		result.ModelCalls++
+		observe(Event{Kind: EventModelStart, Code: status.OK})
 		started := time.Now()
 		var response Response
 		var err error
@@ -151,7 +153,7 @@ func (r *Runner) run(
 				onChunk(chunk)
 			}
 			response, err = streaming.Stream(ctx, request, wrapped)
-			if err != nil && !streamed {
+			if err != nil && !streamed && ctx.Err() == nil && !errors.Is(err, status.ErrQuotaExhausted) {
 				// 流还没开始就失败：退回一次性 Complete，功能不丢，仅体验降级。
 				response, err = r.model.Complete(ctx, request)
 			}

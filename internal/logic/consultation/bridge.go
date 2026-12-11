@@ -1,110 +1,119 @@
 package consultation
 
 import (
+	"maps"
+	"slices"
 	"strconv"
+	"strings"
 
 	"LawQuery/internal/logic/agent"
+	"LawQuery/internal/status"
 	"LawQuery/pkg/deepseek"
 )
 
-// streamBridge 把模型中立的 agent.Chunk 映射为业务侧 typed part。
-//
-// 关键取舍：本项目用 submit_answer 工具原子提交「答案 + 引用 + 状态」，
-// 以便在法律咨询场景强制校验引用必须来自本轮已查阅的语料。真机实测显示
-// stream:true 下该工具的 arguments 是逐 token 到达的，因此用增量解析器
-// 从 issues[N].text 实时抽出正文，映射为标准的 text-delta part；
-// 前端与事件协议层完全不知道正文来自工具参数，呈现与 Codex/Vercel 一致。
+// streamBridge owns the preview of the current model turn. Only submit_answer
+// contributes preview text, and the tool's validated result commits it.
 type streamBridge struct {
 	emit      *Emitter
 	extractor *deepseek.ArgumentTextExtractor
-	names     map[int]string
-	ids       map[int]string
-	started   map[int]bool
+	answerAt  int
+	calls     map[int]streamCall
+	preview   map[int]*strings.Builder
 	step      int
 	stepID    string
-	stepOpen  bool
-	reasoning bool
-	streamed  *bool
 }
 
-func newStreamBridge(emit *Emitter, streamed *bool) *streamBridge {
-	return &streamBridge{
-		emit: emit, extractor: deepseek.NewArgumentTextExtractor(),
-		names: make(map[int]string), ids: make(map[int]string),
-		started: make(map[int]bool), streamed: streamed,
-	}
+type streamCall struct {
+	id, name string
+	started  bool
+}
+
+func newStreamBridge(emit *Emitter) *streamBridge {
+	return &streamBridge{emit: emit}
 }
 
 func (b *streamBridge) onChunk(chunk agent.Chunk) {
-	if !b.stepOpen {
-		b.step++
-		b.stepID = "step-" + strconv.Itoa(b.step)
-		b.stepOpen = true
-		b.emit.StartStep(b.stepID, "正在推理与核对依据")
-	}
-	if chunk.Reasoning != "" {
-		if !b.reasoning {
-			b.reasoning = true
-			b.emit.ReasoningStart("reasoning-1")
-		}
-		b.emit.ReasoningDelta("reasoning-1", chunk.Reasoning)
-	}
-	// 模型直接输出的正文（不带工具时）：同样归一为 text-delta。
-	if chunk.Content != "" {
-		if !b.started[0] {
-			b.emit.TextStart(0)
-			b.started[0] = true
-		}
-		b.emit.TextDelta(0, chunk.Content)
-		*b.streamed = true
-	}
-	if chunk.ToolCallIndex < 0 {
+	index := chunk.ToolCallIndex
+	if index < 0 {
 		return
 	}
-	index := chunk.ToolCallIndex
+	call := b.calls[index]
 	if chunk.ToolCallID != "" {
-		b.ids[index] = chunk.ToolCallID
+		call.id = chunk.ToolCallID
 	}
 	if chunk.ToolName != "" {
-		b.names[index] = chunk.ToolName
-		b.emit.ToolInputStart(b.ids[index], chunk.ToolName)
+		call.name = chunk.ToolName
 	}
-	if chunk.ArgumentsDelta == "" {
-		return
+	if !call.started && call.id != "" && call.name != "" {
+		b.emit.ToolInputStart(call.id, call.name)
+		call.started = true
 	}
-	b.emit.ToolInputDelta(b.ids[index], chunk.ArgumentsDelta)
-	if b.names[index] != submitAnswer {
+	b.calls[index] = call
+	if call.name == submitAnswer && b.extractor == nil {
+		b.answerAt = index
+		b.extractor = deepseek.NewArgumentTextExtractor()
+	}
+	if b.extractor == nil || b.answerAt != index || chunk.ArgumentsDelta == "" {
 		return
 	}
 	for _, delta := range b.extractor.Push(chunk.ArgumentsDelta) {
-		if delta.Done {
-			b.emit.TextEnd(delta.IssueIndex)
+		if delta.Text == "" {
 			continue
 		}
-		if !b.started[delta.IssueIndex] {
+		text := b.preview[delta.IssueIndex]
+		if text == nil {
+			text = new(strings.Builder)
+			b.preview[delta.IssueIndex] = text
 			b.emit.TextStart(delta.IssueIndex)
-			b.started[delta.IssueIndex] = true
 		}
+		text.WriteString(delta.Text)
 		b.emit.TextDelta(delta.IssueIndex, delta.Text)
-		*b.streamed = true
 	}
 }
 
 func (b *streamBridge) onEvent(event agent.Event) {
 	switch event.Kind {
+	case agent.EventModelStart:
+		b.discardPreview()
+		b.extractor = nil
+		b.calls = make(map[int]streamCall)
+		b.preview = make(map[int]*strings.Builder)
+		b.step++
+		b.stepID = "step-" + strconv.Itoa(b.step)
+		b.emit.StartStep(b.stepID, "正在推理与核对依据")
 	case agent.EventModel:
-		if b.stepOpen {
-			b.emit.FinishStep(b.stepID, event.Duration, event.Tokens)
-			b.stepOpen = false
+		for _, index := range slices.Sorted(maps.Keys(b.preview)) {
+			b.emit.TextEnd(index)
 		}
-		if b.reasoning {
-			b.emit.ReasoningEnd("reasoning-1", event.Tokens)
-			b.reasoning = false
-		}
+		b.emit.FinishStep(b.stepID, event.Duration, event.Tokens, event.Code)
 	case agent.EventToolStart:
-		// 参数完整、即将执行：不回显入参原文，避免 PII 与语料长文本进入事件流。
 		b.emit.ToolInputAvailable(event.CallID, event.Tool, nil)
 	case agent.EventTool:
 		b.emit.ToolOutputAvailable(event.CallID, event.Tool, event.Code, event.Duration)
+		if event.Tool == submitAnswer && event.Code != status.OK {
+			b.discardPreview()
+		}
 	}
+}
+
+func (b *streamBridge) discardPreview() {
+	if len(b.preview) == 0 {
+		return
+	}
+	b.emit.Emit(Part{Type: PartTextReset, MessageID: b.emit.MessageID()})
+	clear(b.preview)
+}
+
+// matchesResult also handles incomplete previews and text normalized by submit_answer.
+func (b *streamBridge) matchesResult(result Result) bool {
+	if result.StopReason != status.Completed || len(b.preview) == 0 || len(b.preview) != len(result.Issues) {
+		return false
+	}
+	for index, issue := range result.Issues {
+		text := b.preview[index]
+		if text == nil || text.String() != issue.Text {
+			return false
+		}
+	}
+	return true
 }

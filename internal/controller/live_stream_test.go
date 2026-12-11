@@ -105,6 +105,9 @@ func TestLiveConsultationTypedPartStream(t *testing.T) {
 			continue
 		}
 		counts[part.Type]++
+		if part.Type == "text-reset" {
+			text = ""
+		}
 		if part.Type == "text-delta" {
 			text += part.Delta
 			if firstTextSeq == 0 {
@@ -115,11 +118,14 @@ func TestLiveConsultationTypedPartStream(t *testing.T) {
 
 	t.Logf("elapsed=%s parts=%d text-delta=%d text=%q", time.Since(started).Round(time.Millisecond),
 		len(counts), counts["text-delta"], text)
-	for _, want := range []string{"start", "tool-input-start", "tool-input-delta",
+	for _, want := range []string{"start", "start-step", "finish-step", "tool-input-start",
 		"tool-output-available", "text-start", "text-delta", "text-end", "finish"} {
 		if counts[want] == 0 {
 			t.Errorf("missing part type %s (counts=%v)", want, counts)
 		}
+	}
+	if counts["tool-input-delta"] != 0 || counts["reasoning-delta"] != 0 {
+		t.Fatal("raw model data entered the consultation stream")
 	}
 	if counts["text-delta"] < 10 {
 		t.Errorf("answer did not arrive incrementally: only %d text-delta", counts["text-delta"])

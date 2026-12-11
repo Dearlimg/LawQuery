@@ -93,7 +93,6 @@ func eventStreamService(runs *atomic.Int32) eventFixture {
 		emit.Status("searching", "正在检索审核资料", consultation.StateRunning)
 		emit.StartStep("step-1", "正在推理与核对依据")
 		emit.ToolInputStart("call_1", "search_statutes")
-		emit.ToolInputDelta("call_1", `{"query":"测试"}`)
 		emit.ToolInputAvailable("call_1", "search_statutes", nil)
 		emit.ToolOutputAvailable("call_1", "search_statutes", status.OK, 12*time.Millisecond)
 		emit.RetrievalStart("q-1", "测试")
@@ -104,7 +103,7 @@ func eventStreamService(runs *atomic.Int32) eventFixture {
 			emit.TextDelta(0, string(r))
 		}
 		emit.TextEnd(0)
-		emit.FinishStep("step-1", 20*time.Millisecond, 100)
+		emit.FinishStep("step-1", 20*time.Millisecond, 100, status.OK)
 		emit.IssueMeta(0, status.Answered, []string{"s1"}, nil)
 		emit.Citation([]corpus.Citation{{ID: "s1", Title: "测试法"}}, "2026-12-09")
 		emit.Finish(status.OK, status.Completed, 100, false)
@@ -179,7 +178,7 @@ func TestConsultationTypedPartStreamContract(t *testing.T) {
 	types := partTypes(frames)
 	want := []string{
 		consultation.PartStart, consultation.PartStatus, consultation.PartStartStep,
-		consultation.PartToolInputStart, consultation.PartToolInputDelta, consultation.PartToolInputAvailable,
+		consultation.PartToolInputStart, consultation.PartToolInputAvailable,
 		consultation.PartToolOutputAvailable, consultation.PartRetrievalStart,
 		consultation.PartSourceDocument, consultation.PartRetrievalSummary,
 		consultation.PartTextStart,
