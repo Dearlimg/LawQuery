@@ -38,6 +38,7 @@ type Runner struct {
 	model       Model
 	limits      Limits
 	definitions []Definition
+	terminals   []Definition
 	tools       map[string]registeredTool
 }
 
@@ -73,6 +74,9 @@ func New(model Model, tools []Tool, limits Limits) (*Runner, error) {
 		tool.Definition.Parameters = slices.Clone(tool.Definition.Parameters)
 		runner.tools[name] = registeredTool{Tool: tool, schema: compiled}
 		runner.definitions = append(runner.definitions, tool.Definition)
+		if tool.Terminal {
+			runner.terminals = append(runner.terminals, tool.Definition)
+		}
 	}
 	return runner, nil
 }
@@ -141,8 +145,29 @@ func (r *Runner) RunTurn(
 			result.StopReason = contextStop(ctx)
 			return result
 		}
+		remainingTools := r.limits.ToolCalls - result.ToolCalls
+		if remainingTools == 0 {
+			result.StopReason = status.ToolBudget
+			return result
+		}
 		remaining := r.limits.Tokens - result.Tokens
-		request, reservation, kept := r.request(turn.System, history, exchange, remaining)
+		definitions := r.definitions
+		lastModelCall := result.ModelCalls+1 == r.limits.ModelCalls
+		finalOnly := len(r.terminals) > 0 && (lastModelCall || remainingTools == 1)
+		if finalOnly {
+			definitions = r.terminals
+		}
+		prepare := func() (Request, int, int) {
+			return buildRequest(
+				turn.System,
+				history,
+				exchange,
+				definitions,
+				r.limits.MaxOutput,
+				remaining,
+			)
+		}
+		request, reservation, kept := prepare()
 		for reservation > remaining && len(replayable) > 0 && replayable[0] < latestBatchStart {
 			index := replayable[0]
 			replayable = replayable[1:]
@@ -150,7 +175,13 @@ func (r *Runner) RunTurn(
 				continue
 			}
 			exchange[index].Content = compactedToolResult
-			request, reservation, kept = r.request(turn.System, history, exchange, remaining)
+			request, reservation, kept = prepare()
+		}
+		canFinishEarly := result.ToolCalls > 0 && !finalOnly && len(r.terminals) > 0
+		if reservation > remaining && canFinishEarly {
+			finalOnly = true
+			definitions = r.terminals
+			request, reservation, kept = prepare()
 		}
 		if reservation > remaining {
 			result.StopReason = status.TokenBudget
@@ -169,8 +200,21 @@ func (r *Runner) RunTurn(
 			result.StopReason = status.InvalidModelOutput
 			return result
 		}
-		if len(calls) > r.limits.ToolCalls-result.ToolCalls {
+		if len(calls) > remainingTools {
 			result.StopReason = status.ToolBudget
+			return result
+		}
+		lastModelCall = result.ModelCalls == r.limits.ModelCalls
+		finalOnly = finalOnly || (lastModelCall && len(r.terminals) > 0)
+		if finalOnly && (len(calls) != 1 || !r.tools[calls[0].Function.Name].Terminal) {
+			switch {
+			case lastModelCall:
+				result.StopReason = status.ModelBudget
+			case remainingTools == 1:
+				result.StopReason = status.ToolBudget
+			default:
+				result.StopReason = status.TokenBudget
+			}
 			return result
 		}
 		response.Message.Role = RoleAssistant
@@ -242,6 +286,10 @@ func (r *Runner) modelTurn(ctx context.Context, request Request, reservation int
 	}
 	if result.ModelCalls >= r.limits.ModelCalls {
 		return response, status.ModelBudget
+	}
+	if result.ModelCalls+1 == r.limits.ModelCalls && len(r.terminals) > 0 {
+		request.Tools = r.terminals
+		reservation = EstimateRequest(request)
 	}
 	if reservation > r.limits.Tokens-result.Tokens {
 		return response, status.TokenBudget
@@ -328,6 +376,12 @@ func (r *Runner) execute(ctx context.Context, call Call) (json.RawMessage, statu
 	result, err := tool.Run(ctx, json.RawMessage(args))
 	var rejected Rejection
 	if errors.As(err, &rejected) {
+		if rejected.Hint != "" {
+			payload, _ := json.Marshal(map[string]string{"error": string(rejected.Code), "hint": rejected.Hint})
+			if len(payload) <= maxToolPayload {
+				return payload, rejected.Code, false
+			}
+		}
 		return toolError(rejected.Code)
 	}
 	if err != nil || len(result) > maxToolPayload || !json.Valid(result) {

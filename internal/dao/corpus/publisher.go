@@ -208,6 +208,10 @@ ON DUPLICATE KEY UPDATE source_document_id = statute_aliases.source_document_id`
 	}
 	for _, part := range doc.Passages {
 		(*nextPassage)++
+		topic := doc.Topic
+		if articleTopic, ok := doc.ArticleTopics[part.Article]; ok {
+			topic = articleTopic
+		}
 		excerpt := doc.Body[part.Start:part.End]
 		digest := contentHash(excerpt)
 		inputDigest := contentHash(embeddingInput(doc.Title, part.Article, doc.ValidFrom, doc.ValidTo, excerpt))
@@ -221,7 +225,7 @@ INSERT INTO release_passages
 (release_id, passage_id, source_document_id, document_version_id, article_key, topic_key, start_byte,
  end_byte, source_locator, content_sha256, embedding_input_sha256)
 VALUES (?, ?, ?, ?, NULLIF(?, ''), ?, ?, ?, ?, ?, ?)`,
-			release, *nextPassage, source, version, part.Article, doc.Topic,
+			release, *nextPassage, source, version, part.Article, topic,
 			part.Start, part.End, string(locator), digest[:], inputDigest[:]); err != nil {
 			return fmt.Errorf("保存原文片段: %w", err)
 		}

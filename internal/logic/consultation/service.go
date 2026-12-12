@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"slices"
+	"strings"
 
 	"LawQuery/internal/dao/corpus"
 	"LawQuery/internal/logic/agent"
@@ -18,12 +20,14 @@ type Corpus interface {
 }
 
 type Issue struct {
+	Topic       string      `json:"topic,omitempty"`
 	Status      status.Code `json:"status"`
 	Text        string      `json:"text"`
 	CitationIDs []string    `json:"citation_ids"`
 }
 
 type Result struct {
+	SafetyNotice   string            `json:"safety_notice,omitempty"`
 	RunID          string            `json:"run_id"`
 	ConversationID string            `json:"conversation_id"`
 	Route          Route             `json:"route"`
@@ -147,6 +151,13 @@ func (s *Service) run(ctx context.Context, input Input, history []Turn, progress
 		return result, status.BadRequest
 	}
 	input = input.Redacted()
+	topics := consultationTopics(input.Message, history)
+	if input.Mode == RouteAgent && slices.Contains(topics, "injury") {
+		result.SafetyNotice = "如仍有危险，请先到安全地点并拨打 110。受伤请及时就医，紧急情况拨打 120。"
+		if emit != nil && emit.Enabled() {
+			emit.Status("safety", result.SafetyNotice, StateRunning)
+		}
+	}
 
 	ctx, cancel := context.WithTimeout(ctx, s.limits.Timeout)
 	defer cancel()
@@ -182,6 +193,9 @@ func (s *Service) run(ctx context.Context, input Input, history []Turn, progress
 	}
 
 	state := newRunState(s.corpus, snapshot, emit)
+	state.topics = topics
+	state.identityFollowup = slices.Equal(topics, []string{"labor"}) &&
+		materialFollowup.MatchString(input.Message) && strings.Contains(input.Message, "身份证")
 	runner, err := agent.New(s.model, state.tools(), s.limits)
 	if err != nil {
 		if s.logger != nil {

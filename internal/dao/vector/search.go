@@ -6,13 +6,14 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"math"
 	"time"
 )
 
 const (
-	maxSearchCandidates  = 20
-	maxCosineDistance    = 0.75
-	nationalJurisdiction = "CN"
+	maxSearchCandidates      = 20
+	DefaultMaxCosineDistance = 0.75
+	nationalJurisdiction     = "CN"
 
 	searchSQL = `
 SELECT r.embedding_config_sha256, r.sealed_at IS NOT NULL,
@@ -25,6 +26,7 @@ LEFT JOIN LATERAL (
     WHERE p.release_id = r.release_id
       AND r.sealed_at IS NOT NULL AND r.embedding_config_sha256 = $2
       AND p.jurisdiction_code = $5
+      AND ($8 = '' OR p.topic_key = ANY(string_to_array($8, ',')))
       AND (
           (p.document_type = 'statute' AND p.valid_from <= $3::text::date
            AND (p.valid_to IS NULL OR $3::text::date < p.valid_to))
@@ -49,6 +51,11 @@ type Candidate struct {
 	Distance     float64
 }
 
+type SearchOptions struct {
+	Topics      string
+	MaxDistance float64
+}
+
 // Search ranks eligible national materials in the pinned, sealed release by cosine distance.
 func (s *Store) Search(
 	ctx context.Context,
@@ -56,7 +63,11 @@ func (s *Store) Search(
 	profileHash [32]byte,
 	date string,
 	values []float32,
+	options SearchOptions,
 ) ([]Candidate, error) {
+	if math.IsNaN(options.MaxDistance) || options.MaxDistance < 0 || options.MaxDistance > 2 {
+		return nil, errors.New("invalid maximum cosine distance")
+	}
 	day, err := time.Parse(time.DateOnly, date)
 	if err != nil || day.Year() == 0 || day.Format(time.DateOnly) != date {
 		return nil, errors.New("invalid vector search date")
@@ -73,8 +84,9 @@ func (s *Store) Search(
 		date,
 		literal,
 		nationalJurisdiction,
-		float64(maxCosineDistance),
+		options.MaxDistance,
 		maxSearchCandidates,
+		options.Topics,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("search vector release %d: %w", releaseID, err)

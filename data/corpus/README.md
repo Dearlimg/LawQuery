@@ -1,4 +1,14 @@
-# M2 住房租赁语料
+# 审核语料与快照
+
+完整候选快照使用 [mainland.jsonl](mainland.jsonl)，共 14 份来源版本、46 个片段。发布前由审核人逐条核对来源、效力区间和节选。快照按整批切换，旧版 [rental.jsonl](rental.jsonl) 用于租赁回归。每份文件可独立导入。
+
+| 主题 | 主要来源和范围 |
+| --- | --- |
+| 劳动争议 | 劳动合同法第 30、38、46、47、85 条，劳动争议调解仲裁法第 5、6、9、21、24、27、28 条，劳动保障监察条例第 13 条及实施规定第 13、14 条，工资支付暂行规定第 9 条，劳动人事争议仲裁办案规则第 29 条 |
+| 人身伤害 | 劳动合同法第 88 条，民法典第 1002–1004、1179 条，刑法第 234 条，公安机关办理伤害案件规定第 10、18 条，治安管理处罚法 2012 年修正版第 43 条和 2026 年起施行的修订版第 51 条 |
+| 合同与租赁 | 下表所列租赁样本。民法典第 509、510、577、579 条单独标为一般合同 |
+
+`article_topics` 按标准化条号覆盖文档默认主题。检索在向量排序前限定主题，MySQL 复核与词面回退使用相同范围。按名称和条号查原文独立执行。仲裁申请书的身份证件号码要求无法确定各地窗口的原件、复印件和份数要求。
 
 首版劳动争议和民事合同的拟收录资料见[官方来源清单](source-inventory.md)。
 
@@ -17,21 +27,26 @@
 
 ```sh
 go run ./cmd/lawqueryctl migrate up
-go run ./cmd/lawqueryctl corpus validate --file data/corpus/rental.jsonl --verified-on 2026-12-10
-go run ./cmd/lawqueryctl corpus import --file data/corpus/rental.jsonl --verified-on 2026-12-10 --reviewer reviewer-id
-go run ./cmd/lawqueryctl corpus publish --release RELEASE_ID --expect-active 0
+go run ./cmd/lawqueryctl corpus validate --file data/corpus/mainland.jsonl --verified-on 2026-12-11
+go run ./cmd/lawqueryctl corpus import --file data/corpus/mainland.jsonl --verified-on 2026-12-11 --reviewer reviewer-id
+go run ./cmd/lawqueryctl corpus publish --release RELEASE_ID --expect-active CURRENT_ID
 ```
 
 校验报告列出无效记录的行号和原因。导入报告包含快照编号、片段数和清单摘要。相同文件、核验日和嵌入配置对应同一批次。中断后重跑同一命令可继续构建。发布命令在切换前核对两库清单及撤回状态。已有活动快照时，将它的编号传给 `--expect-active`。用 `corpus rollback --release OLD_ID --expect-active CURRENT_ID` 恢复仍通过审核的历史快照。
 
 ## 检索与验收
 
+[独立评测集 v1](../eval/consultation-v1.jsonl) 含劳动争议和民事合同各 15 题，另有事实缺失、版本或地区待核实、缺依据、范围外各 5 题。只把 `question` 提交给模型，其他字段供评分。`evidence` 格式为 `来源键@版本#条号`，对应完整条文片段。`TestEvaluationEvidence` 检查数量、片段和适用日期。模型回答、引用充分性和性能需在冻结的实际环境中评测，调参使用独立开发题。
+
 法规按条切分。向量输入附加资料名称、条号和效力日期，再接原文。引用展示使用 MySQL 中核验过的原文字节范围。资料快照绑定嵌入端点、模型和维度。变更这些配置时重新导入并发布快照。
 
 ```sh
 go run ./cmd/lawqueryctl corpus query --name 住房租赁条例 --article 第十条 --on 2025-09-15
 go run ./cmd/lawqueryctl corpus query --query "房东不归还押金怎么办"
+go run ./cmd/lawqueryctl corpus query --query "公司拖欠工资怎么办" --vector-only --max-distance 2
 ```
+
+诊断模式 `--vector-only` 只输出通过审核校验的前五条向量结果及距离，缺少匹配的嵌入服务时返回错误。`vector_elapsed_ms` 包含查询嵌入和双库检索，排除启动和生成答复。用独立开发集在同一快照和模型上对比不同距离下的 Recall@5、误召回及 P95。线上默认距离 0.75，待真实嵌入标定。
 
 | 验收条件 | 预期结果 |
 | --- | --- |

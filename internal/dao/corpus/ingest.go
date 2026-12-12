@@ -46,20 +46,21 @@ type ImportReport struct {
 }
 
 type sourceRecord struct {
-	Type         string   `json:"type"`
-	Key          string   `json:"key"`
-	Version      string   `json:"version"`
-	Title        string   `json:"title"`
-	URL          string   `json:"url"`
-	Authority    string   `json:"authority"`
-	Jurisdiction string   `json:"jurisdiction"`
-	Topic        string   `json:"topic"`
-	PublishedOn  string   `json:"published_on"`
-	ValidFrom    string   `json:"valid_from,omitempty"`
-	ValidTo      string   `json:"valid_to,omitempty"`
-	Transition   string   `json:"transition_note,omitempty"`
-	Aliases      []string `json:"aliases,omitempty"`
-	Body         string   `json:"body"`
+	Type          string            `json:"type"`
+	Key           string            `json:"key"`
+	Version       string            `json:"version"`
+	Title         string            `json:"title"`
+	URL           string            `json:"url"`
+	Authority     string            `json:"authority"`
+	Jurisdiction  string            `json:"jurisdiction"`
+	Topic         string            `json:"topic"`
+	ArticleTopics map[string]string `json:"article_topics,omitempty"`
+	PublishedOn   string            `json:"published_on"`
+	ValidFrom     string            `json:"valid_from,omitempty"`
+	ValidTo       string            `json:"valid_to,omitempty"`
+	Transition    string            `json:"transition_note,omitempty"`
+	Aliases       []string          `json:"aliases,omitempty"`
+	Body          string            `json:"body"`
 }
 
 type document struct {
@@ -182,7 +183,19 @@ func parseDocument(raw []byte, verifiedOn string) (document, error) {
 		uniqueAliases[key] = true
 	}
 	parts, err := splitDocument(record)
-	return document{sourceRecord: record, Passages: parts}, err
+	if err != nil {
+		return document{}, err
+	}
+	articles := make(map[string]bool, len(parts))
+	for _, part := range parts {
+		articles[part.Article] = part.Article != ""
+	}
+	for article, topic := range record.ArticleTopics {
+		if !articles[article] || !validKeyText(topic, maxTopicBytes) {
+			return document{}, errors.New("条文主题须对应已收录的条号和有效主题键")
+		}
+	}
+	return document{sourceRecord: record, Passages: parts}, nil
 }
 
 func validKeyText(value string, limit int) bool {

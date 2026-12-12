@@ -18,7 +18,7 @@ func TestSearchRejectsInvalidQueryBeforeDatabase(t *testing.T) {
 		{name: "invalid dimensions", date: "2025-01-01", values: values[:2]},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, err := store.Search(t.Context(), 1, [32]byte{}, tc.date, tc.values); err == nil {
+			if _, err := store.Search(t.Context(), 1, [32]byte{}, tc.date, tc.values, SearchOptions{}); err == nil {
 				t.Fatal("invalid search accepted")
 			}
 		})

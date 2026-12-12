@@ -27,7 +27,8 @@ SELECT p.passage_id, v.id, v.title, v.source_url, COALESCE(p.article_key, ''),
        COALESCE(p.start_byte, 0), COALESCE(p.end_byte, 0),
        CASE WHEN p.end_byte <= OCTET_LENGTH(v.body) AND p.end_byte - p.start_byte <= ?
          THEN ` + excerptSQL + ` END,
-       p.content_sha256, c.candidate_count, COALESCE(OCTET_LENGTH(v.transition_note) > 0, FALSE)
+       p.content_sha256, c.candidate_count, COALESCE(OCTET_LENGTH(v.transition_note) > 0, FALSE),
+       COALESCE(p.topic_key, '')
 FROM candidates AS c
 JOIN document_versions AS v ON v.id = c.version_id`
 
@@ -66,6 +67,7 @@ candidates AS (
 JOIN release_passages AS p` + joinPassageSQL + `
 WHERE c.candidate_count = 1 AND COALESCE(OCTET_LENGTH(v.transition_note), 0) = 0
   AND p.end_byte <= OCTET_LENGTH(v.body) AND p.end_byte - p.start_byte <= ?
+  AND (? = '' OR FIND_IN_SET(p.topic_key, ?) > 0)
   AND (LOCATE(CAST(? AS BINARY), CAST(v.title AS BINARY)) > 0
        OR LOCATE(CAST(? AS BINARY), ` + excerptSQL + `) > 0)
 ORDER BY LOCATE(CAST(? AS BINARY), ` + excerptSQL + `) > 0 DESC, p.passage_id

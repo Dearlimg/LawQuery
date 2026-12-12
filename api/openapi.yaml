@@ -888,12 +888,14 @@ components:
           enum: [completed, timeout, user_cancelled, token_budget, quota_exhausted, tool_budget, model_budget, model_error, invalid_model_output, terminal_rejected]
         corpus_release_id: {type: [string, 'null']}
         verified_on: {type: [string, 'null'], format: date}
+        safety_notice: {type: string, description: General safety guidance shown separately from legal findings.}
         issues:
           type: array
           items:
             type: object
             required: [status, text, citation_ids]
             properties:
+              topic: {enum: [labor, injury, rental, contract]}
               status: {$ref: '#/components/schemas/ConsultationStatus'}
               text: {type: string}
               citation_ids:

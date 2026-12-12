@@ -69,6 +69,40 @@ func TestPairsToolResultsAndAcceptsFinalCall(t *testing.T) {
 	}
 }
 
+func TestLastOpportunityOnlyOffersTerminalTools(t *testing.T) {
+	for _, limits := range []Limits{
+		{Timeout: time.Second, ModelCalls: 2, ToolCalls: 5, Tokens: 4000, MaxOutput: 32},
+		{Timeout: time.Second, ModelCalls: 5, ToolCalls: 2, Tokens: 4000, MaxOutput: 32},
+	} {
+		var calls int
+		model := modelFunc(func(_ context.Context, req Request) (Response, error) {
+			calls++
+			if calls == 1 {
+				return toolResponse(call("lookup", "search", "{}")), nil
+			}
+			if len(req.Tools) != 1 || req.Tools[0].Name != "submit" {
+				t.Fatalf("unexpected final tools: %+v", req.Tools)
+			}
+			return toolResponse(call("answer", "submit", "{}")), nil
+		})
+		run := func(context.Context, json.RawMessage) (json.RawMessage, error) {
+			return json.RawMessage("{}"), nil
+		}
+		schema := json.RawMessage(`{"type":"object"}`)
+		runner, err := New(model, []Tool{
+			{Definition: Definition{Name: "search", Parameters: schema}, Run: run},
+			{Definition: Definition{Name: "submit", Parameters: schema}, Run: run, Terminal: true},
+		}, limits)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := runner.Run(t.Context(), Message{Role: RoleUser, Content: "fixture"}, nil, nil)
+		if got.StopReason != status.Completed || calls != 2 {
+			t.Fatalf("final submission failed: %+v", got)
+		}
+	}
+}
+
 func TestActualUsageBeyondBudgetStopsBeforeTool(t *testing.T) {
 	model := modelFunc(func(context.Context, Request) (Response, error) {
 		response := toolResponse(call("one", "submit_answer", "{}"))

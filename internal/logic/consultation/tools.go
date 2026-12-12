@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -25,16 +26,18 @@ const (
 )
 
 type runState struct {
-	source       Corpus
-	snapshot     corpus.Snapshot
-	byQuery      map[string][]corpus.Citation
-	byID         map[string]corpus.Citation
-	read         map[string]bool
-	order        []string
-	mathFacts    map[string]calculationFact
-	calculations map[string]calculation
-	emit         *Emitter
-	querySeq     int
+	source           Corpus
+	snapshot         corpus.Snapshot
+	byQuery          map[string][]corpus.Citation
+	byID             map[string]corpus.Citation
+	read             map[string]bool
+	order            []string
+	mathFacts        map[string]calculationFact
+	calculations     map[string]calculation
+	emit             *Emitter
+	querySeq         int
+	topics           []string
+	identityFollowup bool
 }
 
 func newRunState(source Corpus, snapshot corpus.Snapshot, emit ...*Emitter) *runState {
@@ -51,6 +54,12 @@ func newRunState(source Corpus, snapshot corpus.Snapshot, emit ...*Emitter) *run
 }
 
 func (s *runState) tools() []agent.Tool {
+	var topicRequired, topicProperty string
+	if len(s.topics) > 1 {
+		allowed, _ := json.Marshal(s.topics)
+		topicRequired = `,"topic"`
+		topicProperty = `"topic":{"enum":` + string(allowed) + `},`
+	}
 	return []agent.Tool{
 		{
 			Definition: agent.Definition{
@@ -93,14 +102,14 @@ func (s *runState) tools() []agent.Tool {
 				Parameters: json.RawMessage(fmt.Sprintf(`{
 					"type":"object","additionalProperties":false,"required":["issues"],
 					"properties":{"issues":{"type":"array","minItems":1,"maxItems":%d,"items":{
-						"type":"object","additionalProperties":false,"required":["status","text","citation_ids"],
-						"properties":{"status":{"enum":[%q,%q,%q,%q,%q]},
+						"type":"object","additionalProperties":false,"required":["status","text","citation_ids"%s],
+						"properties":{%s"status":{"enum":[%q,%q,%q,%q,%q]},
 							"text":{"type":"string","maxLength":%d},
 							"citation_ids":{"type":"array","maxItems":%d,"uniqueItems":true,"items":{"type":"string"}},
 							"issue_id":{"type":"string","minLength":1,"maxLength":%d},
 							"calculation_ids":{"type":"array","maxItems":%d,"uniqueItems":true,"items":{"type":"string"}}}
 					}}}
-				}`, maxIssues, status.Answered, status.NeedsClarification, status.NeedsReview,
+				}`, maxIssues, topicRequired, topicProperty, status.Answered, status.NeedsClarification, status.NeedsReview,
 					status.OutOfScope, status.InsufficientEvidence, maxIssueRunes, maxCitations,
 					maxIssueIDRunes, maxCalculations)),
 			},
@@ -110,6 +119,7 @@ func (s *runState) tools() []agent.Tool {
 }
 
 type candidate struct {
+	Topic        string `json:"topic,omitempty"`
 	ID           string `json:"id"`
 	Title        string `json:"title"`
 	Article      string `json:"article"`
@@ -138,11 +148,24 @@ func (s *runState) search(ctx context.Context, args json.RawMessage) (json.RawMe
 	}
 	matches, exists := s.byQuery[queryKey]
 	if !exists && s.snapshot.ID != "" {
-		found, err := s.source.Find(ctx, s.snapshot, corpus.Query{Keyword: keyword, ApplicableDate: input.ApplicableDate})
-		if err != nil {
-			return nil, agent.Rejection{Code: status.CorpusUnavailable}
+		topics := s.searchTopics(keyword)
+		if len(s.topics) == 0 || len(topics) > 0 {
+			found, err := s.source.Find(ctx, s.snapshot, corpus.Query{
+				Keyword: keyword, ApplicableDate: input.ApplicableDate, Topics: topics,
+			})
+			if err != nil {
+				return nil, agent.Rejection{Code: status.CorpusUnavailable}
+			}
+			for _, hit := range found {
+				if s.identityFollowup && !strings.Contains(hit.Excerpt, "身份证") {
+					continue
+				}
+				matches = append(matches, hit)
+				if len(matches) == maxCitations {
+					break
+				}
+			}
 		}
-		matches = found[:min(len(found), maxCitations)]
 		s.byQuery[queryKey] = matches
 	}
 
@@ -156,13 +179,26 @@ func (s *runState) search(ctx context.Context, args json.RawMessage) (json.RawMe
 			}
 		}
 		candidates = append(candidates, candidate{
-			ID: source.ID, Title: source.Title, Article: source.Article, DocumentType: source.DocumentType,
+			ID: source.ID, Title: source.Title, Article: source.Article, DocumentType: source.DocumentType, Topic: source.Topic,
 		})
 	}
 	if queryID != "" {
 		s.emit.RetrievalSummary(queryID, HitsFrom(matches), time.Since(started))
 	}
 	return json.Marshal(candidates)
+}
+
+func (s *runState) searchTopics(keyword string) []string {
+	topics := corpus.SearchTopics(keyword)
+	if len(s.topics) == 0 {
+		return topics
+	}
+	if len(topics) == 0 {
+		return s.topics
+	}
+	return slices.DeleteFunc(topics, func(topic string) bool {
+		return !slices.Contains(s.topics, topic)
+	})
 }
 
 func (s *runState) get(_ context.Context, args json.RawMessage) (json.RawMessage, error) {
@@ -201,8 +237,15 @@ func (s *runState) submit(_ context.Context, args json.RawMessage) (json.RawMess
 	}
 	answer := submittedAnswer{Issues: make([]Issue, 0, len(input.Issues))}
 	issueIDs := make(map[string]bool)
+	covered := make(map[string]bool)
 	for _, submitted := range input.Issues {
 		item := submitted.Issue
+		if len(s.topics) > 1 {
+			if !slices.Contains(s.topics, submitted.Topic) {
+				return nil, agent.Rejection{Code: status.InvalidArguments}
+			}
+			covered[submitted.Topic] = true
+		}
 		if submitted.IssueID != "" {
 			if issueIDs[submitted.IssueID] {
 				return nil, agent.Rejection{Code: status.InvalidArguments}
@@ -210,9 +253,21 @@ func (s *runState) submit(_ context.Context, args json.RawMessage) (json.RawMess
 			issueIDs[submitted.IssueID] = true
 		}
 		hasStatute := false
+		if item.Status != status.Answered {
+			item.CitationIDs = []string{}
+		}
 		for _, id := range item.CitationIDs {
 			if !s.read[id] {
-				return nil, agent.Rejection{Code: status.InvalidCitation}
+				return nil, agent.Rejection{
+					Code: status.InvalidCitation,
+					Hint: "请先用 get_evidence 读取本轮候选，或将缺证据的争点标为 insufficient_evidence。",
+				}
+			}
+			if item.Topic != "" && s.byID[id].Topic != item.Topic {
+				return nil, agent.Rejection{
+					Code: status.InvalidCitation,
+					Hint: "引用与争点主题不符。按候选 topic 分开引用，缺少对应依据时提交 insufficient_evidence。",
+				}
 			}
 			hasStatute = hasStatute || s.byID[id].DocumentType == corpus.DocumentStatute
 		}
@@ -220,7 +275,10 @@ func (s *runState) submit(_ context.Context, args json.RawMessage) (json.RawMess
 		switch item.Status {
 		case status.Answered:
 			if !hasStatute {
-				return nil, agent.Rejection{Code: status.InvalidCitation}
+				return nil, agent.Rejection{
+					Code: status.InvalidCitation,
+					Hint: "answered 需要本轮已读的直接相关法条，案例和问答仅作辅助。",
+				}
 			}
 			if !validText(item.Text, maxIssueRunes) {
 				return nil, agent.Rejection{Code: status.InvalidArguments}
@@ -246,6 +304,12 @@ func (s *runState) submit(_ context.Context, args json.RawMessage) (json.RawMess
 			item.Text += "\n\n" + computed.display()
 		}
 		answer.Issues = append(answer.Issues, item)
+	}
+	if len(s.topics) > 1 && len(covered) != len(s.topics) {
+		return nil, agent.Rejection{
+			Code: status.InvalidArguments,
+			Hint: "请分别提交以下主题的处理结果，缺证据的主题也要给出状态：" + strings.Join(s.topics, "、"),
+		}
 	}
 	return json.Marshal(answer)
 }

@@ -7,14 +7,16 @@ const (
 	compactedToolResult   = `{"compacted":true,"hint":"Call the tool again if the result is needed."}`
 )
 
-func (r *Runner) request(
+func buildRequest(
 	system []Message,
 	history [][]Message,
 	exchange []Message,
+	definitions []Definition,
+	maxOutput int,
 	remaining int,
 ) (Request, int, int) {
 	base := append(append([]Message{}, system...), exchange...)
-	reservation := estimate(base) + estimate(r.definitions) + r.limits.MaxOutput
+	reservation := estimate(base) + estimate(definitions) + maxOutput
 	first := len(history)
 	for first > 0 {
 		cost := estimate(history[first-1])
@@ -30,7 +32,7 @@ func (r *Runner) request(
 		messages = append(messages, turn...)
 	}
 	messages = append(messages, exchange...)
-	return Request{Messages: messages, Tools: r.definitions, MaxOutput: r.limits.MaxOutput}, reservation, first
+	return Request{Messages: messages, Tools: definitions, MaxOutput: maxOutput}, reservation, first
 }
 
 // EstimateRequest estimates input and maximum output tokens.

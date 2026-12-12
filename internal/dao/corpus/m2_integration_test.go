@@ -61,6 +61,12 @@ func (e *exampleEmbedding) Embed(_ context.Context, text string, kind embedding.
 			dimension = 4
 		case transitionLaw:
 			dimension = 5
+		case "劳动仲裁申请材料与身份证明":
+			dimension = 6
+		case "讨薪被殴打如何报警并申请伤情鉴定":
+			dimension = 7
+		case "殴打他人的治安处罚":
+			dimension = 8
 		}
 	} else {
 		if e.documents.Add(1) == 2 {
@@ -82,6 +88,12 @@ func (e *exampleEmbedding) Embed(_ context.Context, text string, kind embedding.
 			dimension = 4
 		case strings.HasPrefix(text, transitionLaw):
 			dimension = 5
+		case strings.HasPrefix(text, "劳动人事争议仲裁办案规则 · 第29条"):
+			dimension = 6
+		case strings.HasPrefix(text, "公安机关办理伤害案件规定"):
+			dimension = 7
+		case strings.HasPrefix(text, "中华人民共和国治安管理处罚法"):
+			dimension = 8
 		}
 	}
 	values := make([]float32, embedding.Dimensions)
@@ -296,7 +308,9 @@ SELECT COALESCE(release_id, 0) FROM active_corpus_release WHERE singleton_id = 1
 			t.Fatalf("interrupted build changed active snapshot: %+v %v", current, err)
 		}
 		found, err := repository.Find(ctx, current, corpus.Query{Keyword: rentalQuestion})
-		if err != nil || len(found) != 1 || found[0] != exact.Citations[0] {
+		expected := exact.Citations[0]
+		expected.Topic = "rental" // Topic is internal metadata omitted from HTTP responses.
+		if err != nil || len(found) != 1 || found[0] != expected {
 			t.Fatalf("prior active snapshot is unqueryable: %+v %v", found, err)
 		}
 	}
@@ -372,6 +386,7 @@ SELECT COALESCE(release_id, 0) FROM active_corpus_release WHERE singleton_id = 1
 		found, err := repository.Find(ctx, current, corpus.Query{
 			Keyword: "修订条文召回夹具", ApplicableDate: fixture.date,
 		})
+		citation.Topic = "m2-fixture"
 		if err != nil || len(found) != 1 || found[0] != citation {
 			t.Fatalf("%s semantic recall disagrees with API citation: %+v %v", fixture.date, found, err)
 		}
@@ -440,4 +455,78 @@ SELECT COALESCE(release_id, 0) FROM active_corpus_release WHERE singleton_id = 1
 	if err := publisher.Activate(ctx, report.ReleaseID, second.ReleaseID); err != nil {
 		t.Fatal(err)
 	}
+
+	t.Run("TopicScopedCorpus", func(t *testing.T) {
+		const wages = "公司拖欠工资，我可以怎么处理？"
+		for _, keyword := range []string{wages, "劳动仲裁申请材料与身份证明", "讨薪被殴打如何报警并申请伤情鉴定"} {
+			found, err := repository.Find(ctx, snapshot, corpus.Query{Keyword: keyword})
+			if err != nil || len(found) != 0 {
+				t.Fatalf("rental-only snapshot leaked into %q: %+v %v", keyword, found, err)
+			}
+		}
+		mixedFile, err := os.ReadFile("../../../data/corpus/mainland.jsonl")
+		if err != nil {
+			t.Fatal(err)
+		}
+		mixed, err := publisher.Import(ctx, bytes.NewReader(mixedFile), options, encoder)
+		if err != nil {
+			t.Fatalf("import mixed snapshot: %+v %v", mixed, err)
+		}
+		if err := publisher.Activate(ctx, mixed.ReleaseID, report.ReleaseID); err != nil {
+			t.Fatal(err)
+		}
+		active, err := repository.Active(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, tc := range []struct {
+			query   corpus.Query
+			title   string
+			article string
+		}{
+			{query: corpus.Query{Keyword: wages}, title: "中华人民共和国劳动合同法", article: "30"},
+			{query: corpus.Query{Keyword: "劳动仲裁申请材料与身份证明"}, title: "劳动人事争议仲裁办案规则", article: "29"},
+			{query: corpus.Query{Keyword: "讨薪被殴打如何报警并申请伤情鉴定"}, title: "公安机关办理伤害案件规定", article: "18"},
+			{query: corpus.Query{Keyword: "殴打他人的治安处罚", ApplicableDate: "2025-12-31"}, title: "中华人民共和国治安管理处罚法", article: "43"},
+			{query: corpus.Query{Keyword: "殴打他人的治安处罚", ApplicableDate: "2026-01-01"}, title: "中华人民共和国治安管理处罚法", article: "51"},
+			{query: corpus.Query{Keyword: rentalQuestion}, title: rentalLaw, article: depositArticle},
+			{query: corpus.Query{StatuteName: "民法典", Article: "1179"}, title: "中华人民共和国民法典", article: "1179"},
+		} {
+			found, err := repository.Find(ctx, active, tc.query)
+			if err != nil {
+				t.Fatal(err)
+			}
+			matched := false
+			for _, cite := range found {
+				matched = matched || cite.Title == tc.title && cite.Article == tc.article
+				if tc.query.Keyword == wages && (cite.Title == rentalLaw || cite.Title == "中华人民共和国民法典") {
+					t.Fatalf("out-of-topic wages candidate: %+v", cite)
+				}
+			}
+			if !matched {
+				t.Fatalf("%+v missed %s article %s: %+v", tc.query, tc.title, tc.article, found)
+			}
+		}
+		literal := corpus.New(mysql)
+		probe := corpus.Query{Keyword: wages, VectorDiagnostics: &corpus.VectorDiagnostics{MaxDistance: 0}}
+		scored, err := repository.Find(ctx, active, probe)
+		if err != nil || len(scored) == 0 || scored[0].VectorDistance == nil || *scored[0].VectorDistance != 0 {
+			t.Fatalf("missing vector diagnostics: %+v %v", scored, err)
+		}
+		if _, err := literal.Find(ctx, active, probe); err == nil {
+			t.Fatal("vector-only diagnostics silently fell back to literal results")
+		}
+		phrase := "拖欠劳动报酬"
+		found, err := literal.Find(ctx, active, corpus.Query{Keyword: phrase})
+		if err != nil || len(found) == 0 {
+			t.Fatalf("labor literal fallback: %+v %v", found, err)
+		}
+		found, err = literal.Find(ctx, active, corpus.Query{Keyword: phrase, Topics: []string{"rental"}})
+		if err != nil || len(found) != 0 {
+			t.Fatalf("literal fallback ignored topic: %+v %v", found, err)
+		}
+		if err := publisher.Activate(ctx, report.ReleaseID, mixed.ReleaseID); err != nil {
+			t.Fatal(err)
+		}
+	})
 }

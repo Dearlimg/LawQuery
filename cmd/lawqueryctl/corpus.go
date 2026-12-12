@@ -7,11 +7,13 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"math"
 	"os"
 	"time"
 
 	"LawQuery/internal/config"
 	"LawQuery/internal/dao/corpus"
+	"LawQuery/internal/dao/vector"
 	"LawQuery/pkg/embedding"
 	_ "github.com/jackc/pgx/v5/stdlib"
 )
@@ -111,6 +113,8 @@ func queryCorpus(ctx context.Context, args []string) error {
 	flags.StringVar(&query.Article, "article", "", "article number")
 	flags.StringVar(&query.Keyword, "query", "", "natural-language search")
 	flags.StringVar(&query.ApplicableDate, "on", "", "applicable date, YYYY-MM-DD")
+	diagnostics := flags.Bool("vector-only", false, "return verified vector hits and distances without literal fallback")
+	maxDistance := flags.Float64("max-distance", vector.DefaultMaxCosineDistance, "maximum cosine distance in vector-only mode")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -119,13 +123,22 @@ func queryCorpus(ctx context.Context, args []string) error {
 	if flags.NArg() != 0 || (!exact && !semantic) {
 		return errors.New("查询须提供 --name 和 --article，或单独提供 --query")
 	}
+	if (*diagnostics && !semantic) || (*maxDistance != vector.DefaultMaxCosineDistance && !*diagnostics) {
+		return errors.New("--vector-only 需要 --query，--max-distance 仅适用于 --vector-only")
+	}
+	if *diagnostics {
+		if math.IsNaN(*maxDistance) || *maxDistance < 0 || *maxDistance > 2 {
+			return errors.New("--max-distance 须在 0 至 2 之间")
+		}
+		query.VectorDiagnostics = &corpus.VectorDiagnostics{MaxDistance: *maxDistance}
+	}
 	return withCorpusDatabases(func(mysql, postgres *sql.DB) error {
 		repository := corpus.New(mysql)
 		if semantic {
 			profile, key, timeout, err := config.LoadEmbedding()
 			if err == nil {
 				repository = corpus.NewWithSemantic(mysql, postgres, embedding.New(profile, key, timeout), profile)
-			} else if !errors.Is(err, config.ErrEmbeddingKeyMissing) {
+			} else if *diagnostics || !errors.Is(err, config.ErrEmbeddingKeyMissing) {
 				return err
 			}
 		}
@@ -133,16 +146,29 @@ func queryCorpus(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
+		started := time.Now()
 		citations, err := repository.Find(ctx, snapshot, query)
 		if err != nil {
 			return err
 		}
 		return json.NewEncoder(os.Stdout).Encode(struct {
-			ReleaseID  string            `json:"release_id"`
-			VerifiedOn string            `json:"verified_on"`
-			Citations  []corpus.Citation `json:"citations"`
-		}{ReleaseID: snapshot.ID, VerifiedOn: snapshot.VerifiedOn, Citations: citations})
+			ReleaseID       string            `json:"release_id"`
+			VerifiedOn      string            `json:"verified_on"`
+			Citations       []corpus.Citation `json:"citations"`
+			VectorElapsedMS *float64          `json:"vector_elapsed_ms,omitempty"`
+		}{
+			ReleaseID: snapshot.ID, VerifiedOn: snapshot.VerifiedOn, Citations: citations,
+			VectorElapsedMS: elapsedVectorSearch(*diagnostics, started),
+		})
 	})
+}
+
+func elapsedVectorSearch(diagnostics bool, started time.Time) *float64 {
+	if !diagnostics {
+		return nil
+	}
+	elapsedMS := float64(time.Since(started)) / float64(time.Millisecond)
+	return &elapsedMS
 }
 
 func withCorpusDatabases(run func(mysql, postgres *sql.DB) error) error {

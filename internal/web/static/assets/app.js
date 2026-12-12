@@ -422,6 +422,9 @@ function renderResult(turn, result, research) {
   const stopped = isCancelled(result);
   renderHeader(turn, source ? '法条查询' : stopped ? '已停止' : '');
   const body = element('div', 'answer-body');
+  if (!stopped && result.safety_notice) {
+    body.append(element('aside', 'response-text', result.safety_notice));
+  }
   if (stopped) body.append(element('p', 'response-text', '已停止本次请求。'));
 
   const issues = (result.issues || []).filter((issue) => !stopped || issue.status !== codes.cancelled);
@@ -431,7 +434,9 @@ function renderResult(turn, result, research) {
   for (const citation of result.citations || []) {
     if (citation.id && !cards.has(citation.id)) cards.set(citation.id, citationCard(citation, cards.size + 1, numbered));
   }
+  const topicLabels = new Map([['injury', '人身伤害'], ['labor', '劳动争议'], ['rental', '租赁'], ['contract', '合同']]);
   for (const issue of issues) {
+    if (topicLabels.has(issue.topic)) body.append(element('h3', '', topicLabels.get(issue.topic)));
     const showLabel = issues.length > 1 || !['answered', 'source_lookup'].includes(issue.status);
     const referenceAction = issue.status === 'answered' ? '查看引用' : '查看资料';
     body.append(renderIssue(issue, numbered ? cards : null, showLabel, referenceAction));
@@ -545,6 +550,13 @@ class StreamView {
     this.usedParts = true;
     switch (part.type) {
       case 'status':
+        if (part.stage === 'safety' && part.label) {
+          if (!this.safety) {
+            this.safety = element('aside', 'response-text', part.label);
+            this.drafts.before(this.safety);
+          }
+          break;
+        }
         if (part.label) renderProgress(this.turn, part.label, part.stage);
         break;
       case 'retrieval-start':
@@ -574,7 +586,7 @@ class StreamView {
     const hits = Array.isArray(part.hits) ? part.hits : [];
     const item = element('li', 'research-entry');
     const title = element('div', 'research-query');
-    title.append(element('span', '', query || '审核资料'), element('small', '', hits.length ? hits.length + ' 条候选' : '无候选'));
+    title.append(element('span', '', query || '审核资料'), element('small', '', hits.length ? hits.length + ' 条待核对' : '未找到候选'));
     item.append(title);
     const names = new Set(hits.map((hit) => [hit.title, hit.article].filter(Boolean).join(' · ')).filter(Boolean));
     if (names.size) {

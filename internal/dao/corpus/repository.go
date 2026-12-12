@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"LawQuery/internal/dao/vector"
 )
 
 const (
@@ -55,18 +57,27 @@ type Query struct {
 	StatuteName    string
 	Article        string
 	ApplicableDate string
+	Topics         []string
+	// VectorDiagnostics is used by offline corpus queries to measure the embedding cutoff.
+	VectorDiagnostics *VectorDiagnostics
+}
+
+type VectorDiagnostics struct {
+	MaxDistance float64
 }
 
 type Citation struct {
-	ID           string `json:"id"`
-	Title        string `json:"title"`
-	Excerpt      string `json:"excerpt"`
-	SourceURL    string `json:"source_url"`
-	Article      string `json:"article"`
-	VersionID    string `json:"version_id"`
-	DocumentType string `json:"document_type"`
-	StartByte    int    `json:"start_byte"`
-	EndByte      int    `json:"end_byte"`
+	Topic          string   `json:"-"`
+	ID             string   `json:"id"`
+	Title          string   `json:"title"`
+	Excerpt        string   `json:"excerpt"`
+	SourceURL      string   `json:"source_url"`
+	Article        string   `json:"article"`
+	VersionID      string   `json:"version_id"`
+	DocumentType   string   `json:"document_type"`
+	StartByte      int      `json:"start_byte"`
+	EndByte        int      `json:"end_byte"`
+	VectorDistance *float64 `json:"vector_distance,omitempty"`
 }
 
 func New(db *sql.DB) *Repository {
@@ -135,13 +146,29 @@ func (r *Repository) Find(ctx context.Context, s Snapshot, q Query) ([]Citation,
 		if keyword == "" || len(keyword) > maxKeywordBytes {
 			return results, nil
 		}
-		if semantic := r.vectorFind(ctx, s, releaseID, date, keyword); len(semantic) > 0 {
+		topics := q.Topics
+		if len(topics) == 0 {
+			topics = SearchTopics(keyword)
+		}
+		options := vector.SearchOptions{
+			Topics: strings.Join(topics, ","), MaxDistance: vector.DefaultMaxCosineDistance,
+		}
+		if q.VectorDiagnostics != nil {
+			options.MaxDistance = q.VectorDiagnostics.MaxDistance
+		}
+		semantic, searchErr := r.vectorFind(ctx, s, releaseID, date, keyword, options, q.VectorDiagnostics != nil)
+		if q.VectorDiagnostics != nil {
+			return semantic, searchErr
+		}
+		if len(semantic) > 0 {
 			return semantic, nil
 		}
 		statement = keywordCitationsSQL
 		args = append(args,
 			maxExcerptBytes,
 			maxExcerptBytes,
+			options.Topics,
+			options.Topics,
 			keyword,
 			keyword,
 			keyword,
@@ -171,6 +198,7 @@ func (r *Repository) Find(ctx context.Context, s Snapshot, q Query) ([]Citation,
 			&digest,
 			&candidateCount,
 			&hasTransition,
+			&citation.Topic,
 		)
 		if err != nil {
 			return nil, fmt.Errorf("read corpus citation: %w", err)

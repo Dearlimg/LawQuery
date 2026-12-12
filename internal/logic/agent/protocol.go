@@ -42,6 +42,8 @@ type Tool struct {
 // Rejection carries a safe error code that can be sent back to the model.
 type Rejection struct {
 	Code status.Code
+	// Hint is a trusted correction for the model. Never include raw arguments or provider errors.
+	Hint string
 }
 
 func (r Rejection) Error() string { return string(r.Code) }
