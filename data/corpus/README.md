@@ -1,6 +1,8 @@
 # 审核语料与快照
 
-完整候选快照使用 [mainland.jsonl](mainland.jsonl)，共 14 份来源版本、46 个片段。发布前由审核人逐条核对来源、效力区间和节选。快照按整批切换，旧版 [rental.jsonl](rental.jsonl) 用于租赁回归。每份文件可独立导入。
+2026-12-12 生产快照 3 使用 [扩充语料](candidates/mainland-expanded.jsonl)，共 14 份来源版本、1431 个片段。见[全国目录、三法复核和检索实测](../catalog/README.md)。下文旧版命令用于回归。
+
+快照 2 使用 [mainland.jsonl](mainland.jsonl)，共 14 份来源版本、46 个片段。发布前由审核人逐条核对来源、效力区间和节选。快照按整批切换，旧版 [rental.jsonl](rental.jsonl) 用于租赁回归。每份文件可独立导入。
 
 | 主题 | 主要来源和范围 |
 | --- | --- |
