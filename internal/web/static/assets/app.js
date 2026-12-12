@@ -673,7 +673,7 @@ class StreamView {
         text = document.createTextNode('');
         const body = element('div', 'issue-text');
         body.append(text);
-        block.append(body);
+        block.append(element('small', 'draft-label', '草稿 · 正在核对依据'), body);
         this.drafts.append(block);
         this.answers.set(index, text);
       }

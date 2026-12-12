@@ -27,22 +27,23 @@ const (
 )
 
 type runState struct {
-	web                     *officialweb.Client
-	links                   []officialweb.Reference
-	question, regionContext string
-	webCalls                int
-	source                  Corpus
-	snapshot                corpus.Snapshot
-	byQuery                 map[string][]corpus.Citation
-	byID                    map[string]corpus.Citation
-	read                    map[string]bool
-	order                   []string
-	mathFacts               map[string]calculationFact
-	calculations            map[string]calculation
-	emit                    *Emitter
-	querySeq                int
-	topics                  []string
-	identityFollowup        bool
+	rephrasing, retriedFeedback bool
+	web                         *officialweb.Client
+	links                       []officialweb.Reference
+	question, regionContext     string
+	webCalls                    int
+	source                      Corpus
+	snapshot                    corpus.Snapshot
+	byQuery                     map[string][]corpus.Citation
+	byID                        map[string]corpus.Citation
+	read                        map[string]bool
+	order                       []string
+	mathFacts                   map[string]calculationFact
+	calculations                map[string]calculation
+	emit                        *Emitter
+	querySeq                    int
+	topics                      []string
+	identityFollowup            bool
 }
 
 func newRunState(source Corpus, snapshot corpus.Snapshot, emit ...*Emitter) *runState {
@@ -371,6 +372,10 @@ func (s *runState) submit(_ context.Context, args json.RawMessage) (json.RawMess
 			Code: status.InvalidArguments,
 			Hint: "请分别提交以下主题的处理结果，缺证据的主题也要给出状态：" + strings.Join(s.topics, "、"),
 		}
+	}
+	if s.rephrasing && !s.retriedFeedback && len(s.read) > 0 && !slices.ContainsFunc(answer.Issues, func(i Issue) bool { return i.Status != status.InsufficientEvidence }) {
+		s.retriedFeedback = true
+		return nil, agent.Rejection{Code: status.InvalidArguments, Hint: "请重新核对已读法条，用短句回答原问题。删除无依据的附加条件，只保留可引用的结论。确实缺依据时只提交原问题对应的缺口。"}
 	}
 	s.cleanAnswer(&answer)
 	return json.Marshal(answer)

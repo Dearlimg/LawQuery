@@ -157,7 +157,11 @@ func (s *Service) run(ctx context.Context, input Input, history []Turn, progress
 		return result, status.BadRequest
 	}
 	input = input.Redacted()
-	topics := consultationTopics(input.Message, history)
+	question, prior := input.Message, history
+	if input.Mode == RouteAgent {
+		question, prior = feedbackQuestion(input.Message, history)
+	}
+	topics := consultationTopics(question, prior)
 	if input.Mode == RouteAgent && slices.Contains(topics, "injury") {
 		result.SafetyNotice = "如仍有危险，请先到安全地点并拨打 110。受伤请及时就医，紧急情况拨打 120。"
 		if emit != nil && emit.Enabled() {
@@ -200,11 +204,12 @@ func (s *Service) run(ctx context.Context, input Input, history []Turn, progress
 
 	state := newRunState(s.corpus, snapshot, emit)
 	state.topics = topics
-	state.question = input.Message
+	state.question = question
+	state.rephrasing = question != input.Message
 	state.web = s.web
-	state.regionContext = locationContext(input.Message, history)
+	state.regionContext = locationContext(question, prior)
 	state.identityFollowup = slices.Equal(topics, []string{"labor"}) &&
-		materialFollowup.MatchString(input.Message) && strings.Contains(input.Message, "身份证")
+		materialFollowup.MatchString(question) && strings.Contains(question, "身份证")
 	runner, err := agent.New(s.model, state.tools(), s.limits)
 	if err != nil {
 		if s.logger != nil {
@@ -229,7 +234,10 @@ func (s *Service) run(ctx context.Context, input Input, history []Turn, progress
 
 	stage := ProgressSearching
 	calculationFacts := currentCalculationFacts(input.Message)
-	turn := modelTurn(input.Message, history, prepared.Facts, calculationFacts)
+	turn := modelTurn(question, prior, prepared.Facts, calculationFacts)
+	if state.rephrasing {
+		turn.System = append(turn.System, agent.Message{Role: agent.RoleSystem, Content: "用户要求重新核对并用大白话回答原问题。本轮重新查证，先用短句说能怎么做，保留必要条件，别照抄法条。不要扩展到没问的费用、地址、电话等，也不要把这些列为依据不足。"})
+	}
 	if hint := state.proceduralHint(); hint != "" {
 		turn.System = append(turn.System, agent.Message{Role: agent.RoleSystem, Content: hint})
 	}

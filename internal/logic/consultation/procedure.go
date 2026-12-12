@@ -67,6 +67,14 @@ func (s *runState) markExcerpts(raw json.RawMessage) {
 }
 
 func (s *runState) staleIssue(item Issue) bool {
+	if s.rephrasing && item.Status == status.InsufficientEvidence {
+		if item.Text == s.missing("location") && !placeIntent.MatchString(s.question) && !includes(s.question, "地址", "联系", "哪里") {
+			return true
+		}
+		if item.Text == s.missing("inspection_fee") && !feeIntent.MatchString(s.question) && !charge.MatchString(s.question) {
+			return true
+		}
+	}
 	if len(s.topics) > 1 {
 		return false
 	}

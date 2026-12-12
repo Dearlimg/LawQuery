@@ -22,6 +22,19 @@ var materialFollowup = regexp.MustCompile(
 	`^(?:那|请问|我|那我)?(?:还|也)?(?:要|需要|得|应该)?(?:准备|带|提交|提供)?(?:什么|哪些|啥)?(?:证据|材料|身份证(?:明|件)?|复印件)(?:要带|要交|需要带|要准备|怎么准备|怎么交|呢|吗|啊|么|[？?。！!\s])*$`,
 )
 
+var answerFeedback = regexp.MustCompile(`^(?:请|麻烦)?(?:你)?(?:给我)?(?:说人话|说白了|说简单点|简单说说|通俗点|用大白话(?:说|解释)(?:一下)?|(?:你的|这个|刚才的)?(?:输出|回答|答复)(?:好像|似乎)?(?:有问题|不对|跑题了)|重新回答|再说一遍)[啊吧呢。！？?!\s]*$`)
+
+func feedbackQuestion(q string, history []Turn) (string, []Turn) {
+	if answerFeedback.MatchString(strings.TrimSpace(q)) {
+		for i := len(history) - 1; i >= 0 && history[i].Result.Route == RouteAgent; i-- {
+			if !answerFeedback.MatchString(strings.TrimSpace(history[i].Message)) {
+				return redact(history[i].Message), history[:i]
+			}
+		}
+	}
+	return q, history
+}
+
 func consultationTopics(question string, history []Turn) []string {
 	topics := corpus.SearchTopics(question)
 	if len(topics) > 0 || !isFollowup(question) {
