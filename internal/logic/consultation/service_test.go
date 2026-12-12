@@ -186,3 +186,39 @@ func invoke(id, name, arguments string) agent.Response {
 		TotalTokens: 64,
 	}
 }
+
+func TestWageBatchReservesSubmission(t *testing.T) {
+	source := &corpusFixture{}
+	var reads []agent.Call
+	for _, id := range []string{"a", "b", "c", "d", "e", "f"} {
+		source.found = append(source.found, corpus.Citation{ID: id, Topic: "labor", Title: "测试法条", Excerpt: "合成原文", DocumentType: corpus.DocumentStatute})
+		reads = append(reads, invoke(id, getEvidence, `{"id":"`+id+`"}`).Message.ToolCalls[0])
+	}
+	step := 0
+	model := modelFunc(func(_ context.Context, req agent.Request) (agent.Response, error) {
+		step++
+		switch step {
+		case 1:
+			return invoke("s1", searchStatutes, `{"query":"欠薪投诉"}`), nil
+		case 2:
+			return invoke("s2", searchStatutes, `{"query":"工资仲裁"}`), nil
+		case 3:
+			return agent.Response{Message: agent.Message{ToolCalls: reads}, TotalTokens: 64}, nil
+		default:
+			if len(req.Tools) != 1 || req.Tools[0].Name != submitAnswer {
+				t.Fatal("expected terminal tools only")
+			}
+			replies := req.Messages[len(req.Messages)-len(reads):]
+			for i, r := range replies {
+				if r.ToolCallID != reads[i].ID || strings.Contains(r.Content, string(status.ToolBudget)) != (i == 5) {
+					t.Fatalf("bad tool reply: %+v", r)
+				}
+			}
+			return invoke("done", submitAnswer, `{"issues":[{"status":"answered","text":"合成答复","citation_ids":["a","e"]}]}`), nil
+		}
+	})
+	result, code := New(model, source, agent.DefaultLimits(), nil).Run(t.Context(), Input{Message: "公司拖欠工资，我可以怎么处理？"}, nil)
+	if code != status.OK || result.Status != status.Answered || len(result.Citations) != 2 {
+		t.Fatalf("status=%s stop=%s", result.Status, result.StopReason)
+	}
+}

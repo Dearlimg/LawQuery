@@ -200,7 +200,8 @@ func (r *Runner) RunTurn(
 			result.StopReason = status.InvalidModelOutput
 			return result
 		}
-		if len(calls) > remainingTools {
+		canReserve := len(r.terminals) > 0 && !finalOnly
+		if len(calls) > r.limits.ToolCalls || (!canReserve && len(calls) > remainingTools) {
 			result.StopReason = status.ToolBudget
 			return result
 		}
@@ -226,6 +227,13 @@ func (r *Runner) RunTurn(
 			if ctx.Err() != nil {
 				result.StopReason = contextStop(ctx)
 				return result
+			}
+			// Reserve a standalone submission and pair every skipped call without
+			// executing it or marking its evidence as read.
+			if canReserve && result.ToolCalls == r.limits.ToolCalls-1 {
+				payload, _, _ := toolError(status.ToolBudget)
+				exchange = append(exchange, Message{Role: RoleTool, ToolCallID: call.ID, Content: string(payload)})
+				continue
 			}
 			result.ToolCalls++
 			started := time.Now()

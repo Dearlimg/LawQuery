@@ -24,6 +24,7 @@ LawQuery 是面向中国大陆劳动争议和民事合同纠纷的毕业设计�
 | 复现条件 | 曾出现的问题与预期行为 | 回归验证 |
 | --- | --- | --- |
 | 「公司拖欠工资，我可以怎么处理？」→「我需要准备什么材料吗」→「身份证要带吗」→「如果我要工资被老板打了怎么办」 | 曾召回租赁资料，并用合同通则为身份证核验、殴打处置背书。材料追问继承劳动主题，证件追问筛选身份证明依据。人身伤害和欠薪分别提交，缺证据的争点清空引用，安全提示独立展示。 | `TestWageFollowupsAndMixedEvidence`、`TestIdentityFollowupExcludesWageEvidence`、`TestMixedAnswerRequiresBothTopicsEvenWithoutEvidence`、`TestM2RentalIntegration/TopicScopedCorpus` |
+| 欠薪咨询两次检索后同批读取六条原文 | 曾耗尽 8 次工具额度而仅展示资料。现为提交保留一次额度，跳过的读取按 ID 回填 tool_budget，不计入已读。 | `TestWageBatchReservesSubmission`（合成回放） |
 | 剩一次模型或工具调用时仍继续检索 | 最后一次机会只提供终止工具，首轮预算仍须容纳当前事实和工具。 | `TestLastOpportunityOnlyOffersTerminalTools`、`TestCalculationContextStaysWithCurrentQuestionUnderBudgetPressure` |
 | DeepSeek 在同一批次返回普通工具和 `submit_answer` | 循环曾执行普通工具。现在整批跳过处理函数，并为每个 `tool_call_id` 回填 `terminal_must_be_alone`。 | `TestPairsToolResultsAndAcceptsFinalCall` |
 | 工具参数是数组 `[]`，或最后一次允许的模型调用返回合法终止工具 | 参数错误应按对应 ID 回填 `invalid_arguments`。合法的终止调用应能在最后一次额度内完成。 | `TestPairsToolResultsAndAcceptsFinalCall` |
