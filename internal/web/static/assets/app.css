@@ -779,3 +779,16 @@ textarea::placeholder, input::placeholder { color: var(--soft); opacity: 1; }
 .web-references a { color: var(--accent); text-underline-offset: .2em; }
 .web-references small { display: block; }
 .web-references p { margin: .35rem 0 0; }
+
+.answer-body > .issue-text { font-size: 1.06rem; line-height: 1.9; }
+.answer-body > :is(.issue-text, .issue) + :is(.issue, .issue-text) { margin-top: var(--space-4); }
+.evidence-button {
+  margin-top: var(--space-3); padding: .4rem .85rem;
+  border: 1px solid var(--line-strong); border-radius: 2rem;
+  color: var(--accent); background: var(--paper); font-size: .85rem; cursor: pointer;
+}
+.evidence-button:hover { background: var(--accent-light); }
+.dialog.evidence-dialog { width: min(38rem, 92vw); max-height: 80dvh; overflow-y: auto; }
+.evidence-dialog > button { display: block; margin: 0 0 0 auto; }
+.evidence-dialog .citations { margin-top: var(--space-3); }
+.web-references > .response-text { margin-block: var(--space-3); }

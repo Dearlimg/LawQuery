@@ -172,7 +172,6 @@ func (s *runState) cleanAnswer(a *submittedAnswer) {
 		kept = append(kept, issue)
 	}
 	a.Issues = kept
-	s.restoreRules(a)
 	s.clarifyLocation(a)
 	if len(a.Issues) == 0 {
 		a.Issues = []Issue{{Status: status.InsufficientEvidence, Text: s.missing("law"), CitationIDs: []string{}}}

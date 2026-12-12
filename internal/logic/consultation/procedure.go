@@ -3,7 +3,6 @@ package consultation
 import (
 	"encoding/json"
 	"slices"
-	"strings"
 
 	"LawQuery/internal/dao/corpus"
 	"LawQuery/internal/status"
@@ -67,7 +66,7 @@ func (s *runState) markExcerpts(raw json.RawMessage) {
 }
 
 func (s *runState) staleIssue(item Issue) bool {
-	if s.rephrasing && item.Status == status.InsufficientEvidence {
+	if (s.rephrasing || includes(s.question, "欠薪", "拖欠工资")) && item.Status == status.InsufficientEvidence {
 		if item.Text == s.missing("location") && !placeIntent.MatchString(s.question) && !includes(s.question, "地址", "联系", "哪里") {
 			return true
 		}
@@ -96,27 +95,4 @@ func (s *runState) staleIssue(item Issue) bool {
 		return true
 	}
 	return s.processingTime() && includes(item.Text, "仲裁时效", "申请时效", "申请仲裁的时效")
-}
-
-func (s *runState) restoreRules(a *submittedAnswer) {
-	// Use verbatim text only when the model omitted a directly applicable rule.
-	// No generated paraphrases, dates or telephone numbers are introduced.
-	for _, id := range s.order {
-		doc := s.byID[id]
-		if !s.read[id] || !s.anchor(doc) {
-			continue
-		}
-		if slices.ContainsFunc(a.Issues, func(i Issue) bool { return slices.Contains(i.CitationIDs, id) }) {
-			continue
-		}
-		if len(a.Issues) >= maxIssues {
-			break
-		}
-		excerpt := strings.TrimSpace(doc.Excerpt)
-		if !validText(excerpt, maxIssueRunes) {
-			continue
-		}
-		rule := Issue{Status: status.Answered, Text: excerpt, CitationIDs: []string{id}}
-		a.Issues = append([]Issue{rule}, a.Issues...)
-	}
 }

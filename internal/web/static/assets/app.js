@@ -427,26 +427,37 @@ function issueBody(text) {
   return body;
 }
 
-function renderIssue(issue, cards, showLabel = true, referenceAction = '查看引用') {
+function renderIssue(issue) {
   const item = element('section', 'issue');
   item.dataset.status = issue.status || '';
-  if (issue.status && showLabel) item.append(element('h3', 'issue-title', issueLabels.get(issue.status) || '处理结果'));
-  if (issue.text) item.append(issueBody(issue.text));
-  const refs = element('div', 'inline-citations');
-  for (const id of new Set(issue.citation_ids || [])) {
-    const reference = cards?.get(id);
-    if (!reference) continue;
-    const jump = element('button', 'citation-jump', `见注 ${String(reference.number).padStart(2, '0')}`);
-    jump.type = 'button';
-    jump.setAttribute('aria-label', `${referenceAction} ${reference.number}，${reference.title}`);
-    jump.addEventListener('click', () => {
-      reference.card.open = true;
-      scrollToItem(reference.summary, mobile.matches ? 'center' : 'nearest');
-    });
-    refs.append(jump);
+  if (issue.status && !['answered', 'source_lookup', 'needs_clarification'].includes(issue.status)) {
+    item.append(element('h3', 'issue-title', issueLabels.get(issue.status) || '处理结果'));
   }
-  if (refs.childElementCount) item.append(refs);
+  if (issue.text) item.append(issueBody(issue.text));
   return item;
+}
+
+function evidenceButton(citations, count) {
+  const button = element('button', 'evidence-button', '查看法律依据 · ' + count);
+  button.type = 'button';
+  button.setAttribute('aria-haspopup', 'dialog');
+  button.addEventListener('click', () => {
+    const dialog = element('dialog', 'dialog evidence-dialog');
+    dialog.setAttribute('aria-label', '法律依据');
+    const close = element('button', 'evidence-button', '关闭');
+    close.type = 'button';
+    close.addEventListener('click', () => dialog.close());
+    dialog.addEventListener('close', () => dialog.remove(), { once: true });
+    dialog.addEventListener('click', event => {
+      if (event.target !== dialog) return;
+      const r = dialog.getBoundingClientRect();
+      if (event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom) dialog.close();
+    });
+    dialog.append(close, citations);
+    document.body.append(dialog);
+    dialog.showModal();
+  });
+  return button;
 }
 
 function isCancelled(result) {
@@ -464,18 +475,32 @@ function renderResult(turn, result, research) {
   if (stopped) body.append(element('p', 'response-text', '已停止本次请求。'));
 
   const issues = (result.issues || []).filter((issue) => !stopped || issue.status !== codes.cancelled);
-  // A single answer and its sources already share the reading column.
-  const numbered = !source && issues.length > 1;
+  const numbered = !source;
   const cards = new Map();
   for (const citation of result.citations || []) {
     if (citation.id && !cards.has(citation.id)) cards.set(citation.id, citationCard(citation, cards.size + 1, numbered));
   }
   const topicLabels = new Map([['injury', '人身伤害'], ['labor', '劳动争议'], ['rental', '租赁'], ['contract', '合同'], ['family','婚姻家庭'], ['inheritance','继承'], ['property','物权'], ['personality','人格权'], ['civil_general','民法总则'], ['tort','侵权责任']]);
+  const answers = issues.filter(i => i.status === 'answered' && i.text);
+  const groups = new Map();
+  for (const issue of answers) {
+    const topic = issue.topic || '';
+    if (!groups.has(topic)) groups.set(topic, []);
+    groups.get(topic).push(issue.text.trim());
+  }
+  for (const [topic, texts] of groups) {
+    if (groups.size > 1 && topicLabels.has(topic)) body.append(element('h3', '', topicLabels.get(topic)));
+    const prose = texts.map((text, i) => {
+      if (!i) return text;
+      if (text.includes('\n') || texts[i - 1].includes('\n')) return '\n\n' + text;
+      return /[。！？.!?；：]$/.test(texts[i - 1]) ? text : '。' + text;
+    }).join('');
+    body.append(issueBody(prose));
+  }
   for (const issue of issues) {
-    if (topicLabels.has(issue.topic)) body.append(element('h3', '', topicLabels.get(issue.topic)));
-    const showLabel = issues.length > 1 || !['answered', 'source_lookup'].includes(issue.status);
-    const referenceAction = issue.status === 'answered' ? '查看引用' : '查看资料';
-    body.append(renderIssue(issue, numbered ? cards : null, showLabel, referenceAction));
+    if (issue.status === 'answered') continue;
+    if (issue.status === 'needs_clarification' && issue.text) body.append(issueBody(issue.text));
+    else body.append(renderIssue(issue));
   }
   if (!body.childElementCount) {
     body.append(element('p', 'response-text', issueLabels.get(result.status) || '本次请求未返回可显示的结果。'));
@@ -483,8 +508,8 @@ function renderResult(turn, result, research) {
   turn.content.append(body);
 
   if (result.web_references?.length && !stopped) {
-    const section = element('section', 'citations web-references');
-    section.append(element('h3', '', '联网参考 · 官方网页'));
+    const section = element('details', 'research-details web-references');
+    section.append(element('summary', '', '联网参考 · 官方网页'));
     for (const ref of result.web_references) {
       const href = validSourceURL(ref.url);
       if (!href || !href.startsWith('https://') || !new URL(href).hostname.endsWith('.gov.cn')) continue;
@@ -509,12 +534,16 @@ function renderResult(turn, result, research) {
     citations.append(heading);
     citations.setAttribute('aria-label', label);
     for (const { card } of cards.values()) {
-      card.open = source && cards.size === 1;
+      card.open = !source || cards.size === 1;
       citations.append(card);
     }
-    turn.content.append(citations);
+    if (source) turn.content.append(citations);
+    else body.append(evidenceButton(citations, cards.size));
   }
-  if (research && !research.hidden) turn.content.append(research);
+  if (research && !research.hidden) {
+    research.open = false;
+    turn.content.append(research);
+  }
 }
 
 // 帧解析同时支持两种通道：
@@ -1130,7 +1159,7 @@ async function submit(input, key = createKey(), previousTurn = null) {
     }
     // 新协议下 issue 帧是冗余的：答案已由 text-delta 逐字渲染。
     if (event === 'issue' && !view.usedParts && payload.status !== codes.cancelled) {
-      turn.content.append(renderIssue(payload, new Map()));
+      turn.content.append(renderIssue(payload));
       maybeScroll();
     }
   };

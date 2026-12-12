@@ -148,7 +148,7 @@ func TestFeeTurnPreservesVerifiedRuleOnly(t *testing.T) {
 	s.read[doc.ID] = true
 	raw := json.RawMessage(`{"issues":[{"status":"answered","text":"仲裁不收费。提交申请书副本，邮寄费均由对方承担。","citation_ids":["fee"]}]}`)
 	got, err := s.submit(t.Context(), raw)
-	if err != nil || !strings.Contains(string(got), doc.Excerpt) || strings.Contains(string(got), "邮寄费") {
+	if err != nil || !strings.Contains(string(got), "劳动争议仲裁不收费") || !strings.Contains(string(got), `"fee"`) || strings.Contains(string(got), doc.Excerpt) || strings.Contains(string(got), "邮寄费") {
 		t.Fatal(string(got), err)
 	}
 	if gap := claimGap("复印、邮寄等自行支出法律未规定由对方承担", []string{doc.Excerpt}); gap != "other_costs" {

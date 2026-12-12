@@ -19,6 +19,8 @@ LawQuery 是面向中国大陆通用法律检索与咨询的毕业设计。Go/Gi
 
 ## Bad case
 
+- 2026-12-12：普通咨询被自动补入整条法规，正文出现多个“解答”。咨询按主题连贯展示，原文点击查看，查原文模式保留直接展示。回归见 TestFeeTurnPreservesVerifiedRuleOnly 和工作区多引用浮层，真模型待验。
+
 - 2026-12-12：欠薪怎么处理 → 你给我说人话 → 你的输出好像有问题。曾只显示未问的收费或地址缺口。应回到原问题重新核验，标明流式草稿，保留核验后的结论。回归见 TestAnswerFeedback 和 TestStreamDiscardsRejectedDraftBeforeCorrectedAnswer，线上真模型待验。
 
 新增条目记录复现输入或条件、实际现象、预期行为和回归验证入口。待实测的验收项保留验证状态，拿到结果后再更新。
