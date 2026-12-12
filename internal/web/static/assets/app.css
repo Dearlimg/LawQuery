@@ -213,7 +213,7 @@ button, a { -webkit-tap-highlight-color: transparent; }
 #account-history {
   display: grid;
   gap: 2px;
-  max-height: 30vh;
+  grid-template-columns: minmax(0, 1fr);
   margin: var(--space-2) 0 0;
   padding: 0;
   overflow-y: auto;
@@ -721,4 +721,55 @@ textarea::placeholder, input::placeholder { color: var(--soft); opacity: 1; }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
+}
+
+#new-conversation { border: 1px solid var(--line); background: var(--panel); margin-bottom: 1rem; }
+#new-conversation:hover { background: var(--accent-light); }
+#outline { margin-inline-start: auto; }
+#outline-toggle { color: var(--soft); padding: .6rem; font-size: .8125rem; }
+#history-list {
+  position: fixed;
+  z-index: 5;
+  right: 1rem;
+  top: calc(var(--header-height) + .5rem);
+  width: min(16rem, 90vw);
+  max-height: 45dvh;
+  overscroll-behavior: contain;
+  padding: .5rem;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 1rem;
+  box-shadow: 0 8px 32px #302f2114;
+}
+#history-list .history-button {
+  position: relative;
+  text-align: right;
+  padding: .5rem 1.75rem .5rem .5rem;
+  min-height: 2.25rem;
+  font-size: .8125rem;
+}
+#history-list .history-button::after {
+  content: "";
+  position: absolute;
+  right: .4rem;
+  top: 50%;
+  width: .55rem;
+  height: 2px;
+  background: var(--line);
+}
+#history-list [aria-current]::after { background: var(--accent); width: .9rem; }
+@media (max-width: 78rem), (hover: none) {
+  #outline:not(.expanded) #history-list { display: none; }
+}
+@media (min-width: 78.01rem) and (hover: hover) {
+  #outline-toggle { display: none; }
+  #history-list { top: 46%; transform: translateY(-50%); }
+  #outline:not(:hover):not(:focus-within) #history-list {
+    width: 2.25rem;
+    background: transparent;
+    border-color: transparent;
+    box-shadow: none;
+    scrollbar-width: none;
+  }
+  #outline:not(:hover):not(:focus-within) .history-button { color: transparent; background: transparent; padding: 0; }
 }

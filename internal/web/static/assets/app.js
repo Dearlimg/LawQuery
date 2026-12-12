@@ -207,7 +207,7 @@ function syncControls() {
   stop.disabled = Boolean(active && (!active.admitted || active.cancelling));
   byId('stop-label').textContent = active?.cancelling ? '正在停止' : '停止';
   clearButton.disabled = !ready || waiting || (turns.length === 0 && !(accountMode && selectedID));
-  byId('new-conversation').disabled = !ready || waiting;
+  byId('new-conversation').disabled = !ready || waiting || (!turns.length && Boolean(selectedID));
   for (const button of accountHistory.querySelectorAll('button')) button.disabled = waiting;
   for (const button of accountForm.querySelectorAll('button')) button.disabled = waiting;
   logout.disabled = waiting;
@@ -227,7 +227,7 @@ function renderVisibility() {
   const empty = turns.length === 0;
   conversation.hidden = empty;
   byId('welcome').hidden = !empty;
-  byId('empty-history').hidden = !empty;
+  outline.hidden = turns.length < 2;
   message.placeholder = empty ? '描述你的问题，请隐去个人信息。' : '继续追问，请隐去个人信息。';
 }
 
@@ -237,7 +237,42 @@ function scrollLatest() {
   jumpLatest.hidden = true;
 }
 
+const outline = byId('outline');
+const outlineToggle = byId('outline-toggle');
+function expandOutline(open) {
+  outline.classList.toggle('expanded', open);
+  outlineToggle.setAttribute('aria-expanded', String(open));
+}
+outlineToggle.addEventListener('click', () => {
+  expandOutline(!outline.classList.contains('expanded'));
+  const current = history.querySelector('[aria-current]');
+  if (current) history.scrollTop = current.offsetTop - history.clientHeight / 2;
+});
+document.addEventListener('pointerdown', event => {
+  if (!outline.contains(event.target)) expandOutline(false);
+});
+outline.addEventListener('keydown', event => {
+  if (event.key === 'Escape') {
+    expandOutline(false);
+    outlineToggle.focus();
+  }
+});
+
+function markQuestion() {
+  if (outline.hidden) return;
+  const anchor = stage.getBoundingClientRect().top + stage.clientHeight * .25;
+  const atEnd = stage.scrollHeight > stage.clientHeight && stage.scrollHeight - stage.scrollTop - stage.clientHeight < 2;
+  const index = atEnd ? turns.length - 1 : Math.max(0, turns.findLastIndex(t => t.node.getBoundingClientRect().top <= anchor));
+  const button = turns[index].marker;
+  if (button.hasAttribute('aria-current')) return;
+  history.querySelector('[aria-current]')?.removeAttribute('aria-current');
+  button.setAttribute('aria-current', 'true');
+  history.scrollTop = button.offsetTop - history.clientHeight / 2;
+}
+new ResizeObserver(markQuestion).observe(conversation);
+
 stage.addEventListener('scroll', () => {
+  markQuestion();
   followLatest = stage.scrollHeight - stage.scrollTop - stage.clientHeight < 80;
   jumpLatest.hidden = !turns.length || followLatest;
 }, { passive: true });
@@ -268,12 +303,13 @@ function addTurn(text, newTurn = false) {
   historyButton.type = 'button';
   historyButton.title = text;
   historyButton.addEventListener('click', () => {
-    setDrawer(false);
+    expandOutline(false);
     scrollToItem(node, 'start');
   });
   const historyItem = element('li');
   historyItem.append(historyButton);
-  history.prepend(historyItem);
+  history.append(historyItem);
+  turn.marker = historyButton;
 
   turns.push(turn);
   renderVisibility();
@@ -650,6 +686,10 @@ const memoryDialog = byId('memory-dialog');
 const memoryFeedback = byId('memory-feedback');
 const memoryList = byId('memory-list');
 const memoryProposal = byId('memory-proposal');
+let workspaceSession = false;
+function conversationPath() {
+  return accountMode ? accounts : '/api/v1/visitor/conversations';
+}
 let accountMode = false;
 let accountBusy = false;
 let selectedID = '';
@@ -680,10 +720,13 @@ async function accountRequest(path, method, input) {
 }
 
 function updateIdentity(mode) {
+  workspaceSession = mode === 'account' || mode === 'visitor';
   accountMode = mode === 'account';
   accountForm.hidden = accountMode;
   logout.hidden = !accountMode;
-  byId('account-section').hidden = !accountMode;
+  byId('account-section').hidden = false;
+  byId('new-conversation').hidden = !workspaceSession;
+  byId('account-history-title').textContent = accountMode ? '历史咨询' : '临时咨询';
   byId('account-title').textContent = accountMode ? '我的账户' : '登录或注册';
   byId('identity-label').textContent = accountMode ? '我的账户' : '登录';
   byId('open-memories').hidden = !accountMode || !selectedID;
@@ -691,7 +734,7 @@ function updateIdentity(mode) {
 }
 
 async function loadHistory(before = '') {
-  const page = await accountRequest(accounts + (before ? '?before=' + encodeURIComponent(before) : ''));
+  const page = await accountRequest(conversationPath() + (before ? '?before=' + encodeURIComponent(before) : ''));
   if (before) accountHistory.lastElementChild?.remove();
   else accountHistory.replaceChildren();
   function addAction(label, action, id = '') {
@@ -700,6 +743,7 @@ async function loadHistory(before = '') {
     button.type = 'button';
     button.disabled = Boolean(active) || syncing || accountBusy;
     if (id) {
+      button.title = label;
       button.dataset.conversationId = id;
       if (selectedID === id) button.setAttribute('aria-current', 'true');
     }
@@ -707,8 +751,9 @@ async function loadHistory(before = '') {
     row.append(button);
     accountHistory.append(row);
   }
+  byId('empty-history').hidden = Boolean(page.items?.length);
   for (const item of page.items || []) addAction(item.title || '未命名咨询', async () => {
-    restoreConversation(await accountRequest(accounts + '/' + encodeURIComponent(item.id)));
+    restoreConversation(await accountRequest(conversationPath() + '/' + encodeURIComponent(item.id)));
     setDrawer(false);
     focusInput();
   }, item.id);
@@ -719,7 +764,7 @@ byId('open-account').addEventListener('click', () => {
   if (!accountDialog.open) accountDialog.showModal();
 });
 byId('new-conversation').addEventListener('click', () => void accountAction(async () => {
-  restoreConversation(await accountRequest(accounts, 'POST'));
+  restoreConversation(await accountRequest(conversationPath(), 'POST'));
   setMode(routes.agent, true);
   message.value = '';
   syncField(message);
@@ -807,6 +852,13 @@ function resultAvailable(value) {
 }
 
 function restoreConversation(data) {
+  expandOutline(false);
+  if (selectedID !== data.id) {
+    for (const field of [message, statute, article, applicableDate]) {
+      field.value = '';
+      if (field !== applicableDate) syncField(field);
+    }
+  }
   selectedID = data.id || '';
   byId('open-memories').hidden = !accountMode || !selectedID;
   for (const button of accountHistory.querySelectorAll('[data-conversation-id]')) {
@@ -825,7 +877,10 @@ function restoreConversation(data) {
   }
   renderVisibility();
   syncControls();
-  if (turns.length) scrollLatest();
+  if (turns.length) {
+    scrollLatest();
+    markQuestion();
+  }
 }
 
 function memoryButton(label, action, style = 'secondary-button') {
@@ -939,20 +994,23 @@ async function syncSession(method = 'GET') {
   const clearing = method === 'DELETE';
   syncing = true;
   syncControls();
-  showNotice(clearing ? '正在清空当前会话…' : '正在连接咨询工作区…');
+  showNotice(clearing ? '正在删除当前会话…' : '正在连接咨询工作区…');
   try {
     if (!clearing) {
       const session = await api(auth + '/session');
+      if (session.code !== codes.ok && session.status !== 404) throw new Error(session.code);
       updateIdentity(session.data?.mode);
     }
-    const deleteAccountConversation = clearing && accountMode && selectedID;
-    if (deleteAccountConversation) {
-      await accountRequest(accounts + '/' + encodeURIComponent(selectedID), 'DELETE');
+    const deleting = clearing && workspaceSession && selectedID;
+    if (deleting) {
+      await accountRequest(conversationPath() + '/' + encodeURIComponent(selectedID), 'DELETE');
+      ready = false;
+      restoreConversation({ turns: [] });
     }
-    const { code, data } = await api(paths.conversation, deleteAccountConversation ? 'GET' : method);
+    const { code, data } = await api(paths.conversation, deleting ? 'GET' : method);
     if (code !== codes.ok || !Array.isArray(data?.turns)) throw new Error(errorMessages.get(code));
     restoreConversation(data);
-    if (accountMode) await loadHistory();
+    if (workspaceSession) await loadHistory();
     ready = true;
     showNotice();
     if (clearing) {
@@ -964,13 +1022,13 @@ async function syncSession(method = 'GET') {
       for (const field of [message, statute, article]) syncField(field);
       setDrawer(false);
       focusInput();
-      announce('已清空会话。');
+      announce('已删除会话。');
     }
     return true;
   } catch (error) {
     if (!clearing) ready = false;
-    const fallback = clearing ? '暂时无法清空会话，请重试。' : '暂时无法连接咨询工作区，请重试。';
-    showNotice(error.message === errorMessages.get(codes.rateLimited) ? error.message : fallback, !clearing);
+    const fallback = clearing ? '暂时无法删除会话，请重试。' : '暂时无法连接咨询工作区，请重试。';
+    showNotice(error.message === errorMessages.get(codes.rateLimited) ? error.message : fallback, !ready);
     return false;
   } finally {
     syncing = false;
@@ -1004,6 +1062,9 @@ async function finishRequest(request, view, code, data) {
     renderResult(turn, data, view.research);
     if (researchFocus) view.research.querySelector('summary').focus({ preventScroll: true });
     maybeScroll();
+    if (workspaceSession && !accountMode) {
+      await loadHistory().catch(() => showNotice('暂时无法刷新临时咨询列表。'));
+    }
     if (accountMode && data.conversation_id) {
       selectedID = data.conversation_id;
       byId('open-memories').hidden = false;
@@ -1032,7 +1093,7 @@ async function finishRequest(request, view, code, data) {
 
 async function submit(input, key = createKey(), previousTurn = null) {
   if (active || syncing || accountBusy || !ready) return;
-  if (accountMode && selectedID && !input.conversation_id) input = { ...input, conversation_id: selectedID };
+  if (workspaceSession && selectedID && !input.conversation_id) input = { ...input, conversation_id: selectedID };
   const turn = previousTurn || addTurn(displayInput(input), true);
   const action = input.mode === routes.source ? '正在查找原文' : '正在查找依据';
   const request = { input, key, turn, action, admitted: false, cancelling: false };

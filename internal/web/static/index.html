@@ -61,23 +61,17 @@
     </nav>
 
     <section id="account-section" class="history" aria-labelledby="account-history-title" hidden>
+      <button id="new-conversation" class="nav-button" type="button">
+        <svg class="icon" aria-hidden="true"><use href="#icon-write"/></svg>新建咨询
+      </button>
       <div class="history-heading">
         <h2 id="account-history-title" class="group-title">历史咨询</h2>
-        <button id="new-conversation" class="icon-button" type="button" aria-label="新建咨询" title="新建咨询">
-          <svg class="icon" aria-hidden="true"><use href="#icon-write"/></svg>
-        </button>
-      </div>
-      <ul id="account-history"></ul>
-    </section>
-    <section class="history" aria-labelledby="history-title">
-      <div class="history-heading">
-        <h2 id="history-title" class="group-title">当前会话</h2>
-        <button id="clear-conversation" class="icon-button" type="button" aria-label="清空会话" title="清空会话" disabled>
+        <button id="clear-conversation" class="icon-button" type="button" aria-label="删除当前会话" title="删除当前会话" disabled>
           <svg class="icon" aria-hidden="true"><use href="#icon-close"/></svg>
         </button>
       </div>
       <p id="empty-history" class="empty-history">暂无咨询记录</p>
-      <ol id="history-list" class="history-list"></ol>
+      <ul id="account-history"></ul>
     </section>
 
     <div class="sidebar-footer">
@@ -99,6 +93,10 @@
         </button>
         <span id="workspace-mode">咨询助手</span>
       </div>
+      <nav id="outline" aria-label="本次咨询提问" hidden>
+        <button id="outline-toggle" type="button" aria-controls="history-list" aria-expanded="false">提问目录</button>
+        <ol id="history-list" class="history-list"></ol>
+      </nav>
       <button id="open-account" type="button" class="session-label">
         <svg class="icon" aria-hidden="true"><use href="#icon-person"/></svg><span id="identity-label">登录</span>
       </button>
@@ -185,11 +183,11 @@
 
   <dialog id="clear-dialog" class="dialog" aria-labelledby="clear-title">
     <form method="dialog">
-      <h2 id="clear-title">清空当前会话？</h2>
-      <p>清空后将移除当前会话中的咨询记录和上下文。</p>
+      <h2 id="clear-title">删除当前会话？</h2>
+      <p>仅删除这次咨询的记录和上下文，其他会话会保留。</p>
       <div class="dialog-actions">
         <button class="secondary-button" value="cancel" autofocus>取消</button>
-        <button class="submit-button destructive-button" value="confirm">确认清空</button>
+        <button class="submit-button destructive-button" value="confirm">确认删除</button>
       </div>
     </form>
   </dialog>

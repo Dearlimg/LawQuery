@@ -24,10 +24,12 @@ type guestRequest struct {
 }
 
 type guestState struct {
-	View    View
-	Deleted bool
-	Active  string
-	Runs    map[string]guestRequest
+	View        View
+	Other       []View
+	RemovedRuns int
+	Deleted     bool
+	Active      string
+	Runs        map[string]guestRequest
 }
 
 type Guest struct {
@@ -135,10 +137,15 @@ func (g *Guest) Begin(
 	err := g.modify(ctx, subject, expires, true, func(state *guestState) error {
 		admission = Admission{}
 		decision = nil
-		if requested != "" && requested != state.View.ID {
-			return ErrMissing
-		}
 		recoverGuestRun(state)
+		if requested != "" && requested != state.View.ID {
+			if state.Active != "" {
+				return ErrBusy
+			}
+			if !state.selectView(requested) {
+				return ErrMissing
+			}
+		}
 		if entry, ok := state.Runs[keyText]; ok {
 			switch {
 			case entry.Run.Digest != run.Digest:
@@ -154,7 +161,7 @@ func (g *Guest) Begin(
 			decision = ErrBusy
 			return nil
 		}
-		if len(state.Runs) >= guestMaxRuns {
+		if len(state.Runs)+state.RemovedRuns >= guestMaxRuns {
 			decision = ErrLimited
 			return nil
 		}
@@ -225,4 +232,87 @@ func (g *Guest) Running(ctx context.Context, subject string, key [32]byte, id st
 	}
 	entry := state.Runs[hex.EncodeToString(key[:])]
 	return !state.Deleted && entry.Run.ID == id && entry.Outcome == nil, nil
+}
+
+func (s *guestState) selectView(id string) bool {
+	for i, v := range s.Other {
+		if v.ID == id {
+			s.Other[i], s.View = s.View, v
+			return true
+		}
+	}
+	return false
+}
+
+func (g *Guest) Views(ctx context.Context, subject string, expires time.Time, id string) (View, []ListItem, error) {
+	var view View
+	var items []ListItem
+	err := g.modify(ctx, subject, expires, false, func(s *guestState) error {
+		recoverGuestRun(s)
+		items = nil
+		view = View{}
+		for _, v := range append([]View{s.View}, s.Other...) {
+			if v.ID == id {
+				view = v
+			}
+			title := "新咨询"
+			if len(v.Turns) > 0 {
+				title = trimRunes(v.Turns[0].Message, maxTitleRunes)
+			}
+			items = append(items, ListItem{v.ID, title})
+		}
+		if id != "" && view.ID == "" {
+			return ErrMissing
+		}
+		return nil
+	})
+	return view, items, err
+}
+
+func (s *guestState) changeConversation(remove string) error {
+	recoverGuestRun(s)
+	if s.Active != "" {
+		return ErrBusy
+	}
+	if remove == "" {
+		if len(s.View.Turns) == 0 {
+			return nil
+		}
+		for _, v := range s.Other {
+			if len(v.Turns) == 0 {
+				s.selectView(v.ID)
+				return nil
+			}
+		}
+		s.Other = append([]View{s.View}, s.Other...)
+		s.View = EmptyView(ID())
+		return nil
+	}
+	if remove != s.View.ID && !s.selectView(remove) {
+		return ErrMissing
+	}
+	for k, r := range s.Runs {
+		if r.Run.ConversationID == remove {
+			delete(s.Runs, k)
+			s.RemovedRuns++
+		}
+	}
+	if len(s.Other) == 0 {
+		s.View = EmptyView(ID())
+	} else {
+		s.View, s.Other = s.Other[0], s.Other[1:]
+	}
+	return nil
+}
+
+func (g *Guest) ChangeConversation(ctx context.Context, subject string, expires time.Time, remove string) (View, error) {
+	var view View
+	err := g.modify(ctx, subject, expires, false, func(s *guestState) error {
+		if err := s.changeConversation(remove); err != nil {
+			return err
+		}
+		view = s.View
+		return nil
+	})
+	return view, err
 }

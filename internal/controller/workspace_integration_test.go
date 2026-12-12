@@ -316,6 +316,23 @@ func TestM3WorkspaceIntegration(t *testing.T) {
 	badCSRF.csrf = ""
 	badCSRF.call(t, http.MethodPost, consultationPath, "guest", consultation.Input{Message: "测试"}, status.Forbidden, nil)
 	alice.call(t, http.MethodPost, consultationPath, "guest", consultation.Input{Message: "匿名事项"}, status.OK, nil)
+	const visitors = "/api/v1/visitor/conversations"
+	alice.call(t, http.MethodPost, visitors, "", nil, status.OK, &current)
+	if current.ID == guestID || len(current.Turns) != 0 {
+		t.Fatal("new conversation inherited guest history")
+	}
+	secondID := current.ID
+	alice.call(t, http.MethodPost, consultationPath, "guest-secondID", consultation.Input{ConversationID: secondID, Message: "第二事项"}, status.OK, nil)
+	alice.call(t, http.MethodGet, visitors+"/"+guestID, "", nil, status.OK, &current)
+	if len(current.Turns) != 1 || current.Turns[0].Message != "匿名事项" {
+		t.Fatal("mixed visitor history")
+	}
+	alice.call(t, http.MethodPost, consultationPath, "guest-followup", consultation.Input{ConversationID: guestID, Message: "继续"}, status.OK, nil)
+	alice.call(t, http.MethodDelete, visitors+"/"+secondID, "", nil, status.OK, &current)
+	if current.ID != guestID || len(current.Turns) != 2 {
+		t.Fatal("deletion affected another conversation")
+	}
+	alice.call(t, http.MethodGet, visitors+"/"+secondID, "", nil, status.NotFound, nil)
 	alice.call(t, http.MethodDelete, conversationPath, "", nil, status.OK, &current)
 	if current.ID == guestID || len(current.Turns) != 0 {
 		t.Fatalf("guest clear retained old state: %+v", current)

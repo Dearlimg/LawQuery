@@ -63,7 +63,7 @@ paths:
     delete:
       operationId: clearCurrentConversation
       description: |
-        Clears the visitor conversation, requests cancellation of any active
+        Clears all visitor conversations, requests cancellation of any active
         run, and starts a new conversation. In workspace mode, call the
         session endpoint afterward to obtain the new CSRF token. Account
         conversations are deleted by ID.
@@ -346,6 +346,106 @@ paths:
                       data: {$ref: '#/components/schemas/Session'}
         '403':
           $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/DependencyUnavailable'
+  /api/v1/visitor/conversations:
+    get:
+      operationId: listVisitorConversations
+      description: List temporary conversations for this visitor.
+      security:
+        - identitySession: []
+      responses:
+        '200':
+          description: Visitor conversations.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - properties:
+                      data:
+                        type: object
+                        required: [items]
+                        properties:
+                          items:
+                            type: array
+                            items:
+                              type: object
+                              required: [id, title]
+                              properties:
+                                id: {type: string}
+                                title: {type: string}
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: Visitor conversation not found.
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/DependencyUnavailable'
+    post:
+      operationId: createVisitorConversation
+      description: Open an empty conversation, reusing an existing empty one.
+      security:
+        - identitySession: []
+          csrfToken: []
+      responses:
+        '200':
+          $ref: '#/components/responses/CurrentConversation'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: Visitor conversation not found.
+        '409':
+          description: A visitor request is still running.
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/DependencyUnavailable'
+  /api/v1/visitor/conversations/{id}:
+    get:
+      operationId: readVisitorConversation
+      description: Read one temporary conversation owned by this visitor.
+      security:
+        - identitySession: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: {type: string, pattern: '^[a-f0-9]{32}$'}
+      responses:
+        '200':
+          $ref: '#/components/responses/CurrentConversation'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: Visitor conversation not found.
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/DependencyUnavailable'
+    delete:
+      operationId: deleteVisitorConversation
+      description: Delete one temporary conversation and return the remaining current view.
+      security:
+        - identitySession: []
+          csrfToken: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: {type: string, pattern: '^[a-f0-9]{32}$'}
+      responses:
+        '200':
+          $ref: '#/components/responses/CurrentConversation'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: Visitor conversation not found.
+        '409':
+          description: A visitor request is still running.
+        '429':
+          $ref: '#/components/responses/RateLimited'
         '503':
           $ref: '#/components/responses/DependencyUnavailable'
   /api/v1/conversations:

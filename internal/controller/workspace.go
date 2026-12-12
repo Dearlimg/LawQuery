@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"net/http"
 	"strconv"
 	"time"
 
@@ -60,6 +61,11 @@ func registerWorkspace(router *gin.Engine, options Options) {
 	auth.register(router)
 	memory.register(router)
 	origin := checkSameOrigin()
+	const visitors = "/api/v1/visitor/conversations"
+	router.GET(visitors, h.visitorConversations)
+	router.POST(visitors, origin, h.visitorConversations)
+	router.GET(visitors+"/:id", h.visitorConversations)
+	router.DELETE(visitors+"/:id", origin, h.visitorConversations)
 	router.GET(conversationPath, h.current)
 	router.DELETE(conversationPath, origin, h.clear)
 	router.GET(conversationsPath, h.list)
@@ -225,4 +231,30 @@ func (h *workspaceHTTP) delete(c *gin.Context) {
 		return
 	}
 	workspaceReply(c, nil, h.account.Delete(ctx, who.UserID, id))
+}
+
+func (h *workspaceHTTP) visitorConversations(c *gin.Context) {
+	ctx, cancel := context.WithTimeout(c.Request.Context(), workspaceReadTimeout)
+	defer cancel()
+	write := c.Request.Method != http.MethodGet
+	who, subject, ok := h.authorize(c, ctx, false, write, false)
+	if !ok {
+		return
+	}
+	if who.UserID != 0 {
+		respond(c, status.Forbidden, nil)
+		return
+	}
+	id := c.Param("id")
+	if write {
+		view, err := h.guest.ChangeConversation(ctx, subject, who.Expires, id)
+		workspaceReply(c, view, err)
+		return
+	}
+	view, items, err := h.guest.Views(ctx, subject, who.Expires, id)
+	if id == "" {
+		workspaceReply(c, workspace.List{Items: items}, err)
+		return
+	}
+	workspaceReply(c, view, err)
 }
