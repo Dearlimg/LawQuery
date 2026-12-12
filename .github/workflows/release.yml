@@ -84,8 +84,9 @@ jobs:
           # deploy job 改跑 aliyun 自托管 runner，由它（国内方向）连 natvps。
           # 镜像构建在 natvps 宿主机完成（外网拉基础镜像不可用，走 Dockerfile.prebuilt），
           # runner 只负责传源码 + 触发部署脚本。
+          # TestEvaluationEvidence 读取 data/corpus 与 data/eval，远端 go test 需要这两个目录。
           tar -czf - -C "$GITHUB_WORKSPACE" --exclude=.git \
-            deploy cmd internal pkg migrations go.mod go.sum |
+            data deploy cmd internal pkg migrations go.mod go.sum |
             ssh "${opts[@]}" -- "$target" \
               "set -eu; rm -rf /root/workspace/lawquery-src; mkdir -p /root/workspace/lawquery-src; tar -xzf - -C /root/workspace/lawquery-src"
 
