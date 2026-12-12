@@ -9,7 +9,22 @@ import (
 
 // Keep the frozen evidence labels tied to actual article versions and byte ranges.
 func TestEvaluationEvidence(t *testing.T) {
-	file, err := os.Open("../../../data/corpus/mainland.jsonl")
+	checkEvidence(t, "mainland.jsonl", "consultation-v1.jsonl", map[string]int{
+		"labor": 15, "contract": 15, "needs_clarification": 5, "needs_review": 5,
+		"insufficient_evidence": 5, "out_of_scope": 5,
+	})
+}
+
+func TestExpandedEvaluationEvidence(t *testing.T) {
+	checkEvidence(t, "candidates/mainland-expanded.jsonl", "consultation-v2.jsonl", map[string]int{
+		"labor": 18, "contract": 17, "family": 1, "inheritance": 1, "needs_clarification": 5,
+		"needs_review": 5, "insufficient_evidence": 5, "out_of_scope": 3,
+	})
+}
+
+func checkEvidence(t *testing.T, corpus, questionsFile string, expected map[string]int) {
+	t.Helper()
+	file, err := os.Open("../../../data/corpus/" + corpus)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -25,7 +40,7 @@ func TestEvaluationEvidence(t *testing.T) {
 			index[key] = doc
 		}
 	}
-	questions, err := os.Open("../../../data/eval/consultation-v1.jsonl")
+	questions, err := os.Open("../../../data/eval/" + questionsFile)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,10 +76,7 @@ func TestEvaluationEvidence(t *testing.T) {
 			}
 		}
 	}
-	for group, want := range map[string]int{
-		"labor": 15, "contract": 15, "needs_clarification": 5, "needs_review": 5,
-		"insufficient_evidence": 5, "out_of_scope": 5,
-	} {
+	for group, want := range expected {
 		if counts[group] != want {
 			t.Errorf("%s = %d, want %d", group, counts[group], want)
 		}

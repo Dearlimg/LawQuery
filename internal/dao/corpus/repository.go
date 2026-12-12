@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -42,8 +43,11 @@ var (
 )
 
 type Repository struct {
-	db       *sql.DB
-	semantic *semanticSearch
+	db         *sql.DB
+	semantic   *semanticSearch
+	lexical    atomic.Pointer[lexicalIndex]
+	historical atomic.Pointer[lexicalIndex]
+	building   atomic.Bool
 }
 
 type Snapshot struct {
@@ -160,8 +164,16 @@ func (r *Repository) Find(ctx context.Context, s Snapshot, q Query) ([]Citation,
 		if q.VectorDiagnostics != nil {
 			return semantic, searchErr
 		}
-		if len(semantic) > 0 {
-			return semantic, nil
+		q.Keyword, q.Topics = keyword, topics
+		lexical, lexErr := r.lexicalFind(ctx, s, releaseID, date, q)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if len(lexical) > 0 || len(semantic) > 0 {
+			return r.withRelated(ctx, s, q, fuse(keyword, semantic, lexical)), nil
+		}
+		if lexErr != nil && searchErr != nil {
+			return nil, lexErr
 		}
 		statement = keywordCitationsSQL
 		args = append(args,

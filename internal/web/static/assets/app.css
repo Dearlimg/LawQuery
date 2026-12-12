@@ -773,3 +773,9 @@ textarea::placeholder, input::placeholder { color: var(--soft); opacity: 1; }
   }
   #outline:not(:hover):not(:focus-within) .history-button { color: transparent; background: transparent; padding: 0; }
 }
+
+.web-references { padding-block-start: var(--space-3); }
+.web-references .response-text { padding-block: var(--space-2); font-size: .9rem; }
+.web-references a { color: var(--accent); text-underline-offset: .2em; }
+.web-references small { display: block; }
+.web-references p { margin: .35rem 0 0; }

@@ -2,7 +2,7 @@
 
 ## 项目与范围
 
-LawQuery 是面向中国大陆劳动争议和民事合同纠纷的毕业设计。Go/Gin 单体提供同源助手页面、匿名咨询、查原文、停止与重试。模型通过本轮审核资料生成带引用答复。下一阶段范围以开发排期为准，开题报告暂缓。
+LawQuery 是面向中国大陆通用法律检索与咨询的毕业设计。Go/Gin 单体提供同源助手页面、匿名咨询、查原文、停止与重试。模型通过本轮审核资料生成带引用答复。下一阶段范围以开发排期为准，开题报告暂缓。
 
 - 需求与设计见 [PRD](docs/PRD/LawQuery-PRD.md)、[技术设计](docs/superpowers/specs/2026-12-09-lawquery-technical-design.md) 和 [开发排期](docs/superpowers/plans/2026-12-09-lawquery-development-schedule.md)。
 - `cmd/lawquery` 启动 HTTP 服务并嵌入 `internal/web` 的 HTML/CSS/JS。`cmd/lawqueryctl` 提供 `migrate up`、`model smoke`、`stream probe` 和 `stream probe live`（后者需环境变量 `DEEPSEEK_API_KEY`）。Agent 循环在 `internal/logic/agent`，咨询编排在 `internal/logic/consultation`，DeepSeek 协议适配在 `pkg/deepseek`。
@@ -23,6 +23,8 @@ LawQuery 是面向中国大陆劳动争议和民事合同纠纷的毕业设计�
 
 | 复现条件 | 曾出现的问题与预期行为 | 回归验证 |
 | --- | --- | --- |
+| 欠薪 → 这个过程需要我出钱吗 → 一般需要打官司多久 → 我是陕西人，我应该联系哪个部门 | 不能用投诉权证明免费，不能将仲裁申请时效当成结案时间。分别核对监察、仲裁管辖并确认实际工作地。联网结果不得混入法条。 | TestWageJourney、TestBatchAndClaimGuards、TestWebSearchScope、TestLiveWageJourney |
+| 已引用第 53 条又提及未读的第 28 条，或网页夹带伪造指令 | 校验每个显式条号，网页正文与搜索摘要不进入模型上下文。 | TestExplicitClaimsAndReading、TestOfficialSearchBoundaries |
 | 「公司拖欠工资，我可以怎么处理？」→「我需要准备什么材料吗」→「身份证要带吗」→「如果我要工资被老板打了怎么办」 | 曾召回租赁资料，并用合同通则为身份证核验、殴打处置背书。材料追问继承劳动主题，证件追问筛选身份证明依据。人身伤害和欠薪分别提交，缺证据的争点清空引用，安全提示独立展示。 | `TestWageFollowupsAndMixedEvidence`、`TestIdentityFollowupExcludesWageEvidence`、`TestMixedAnswerRequiresBothTopicsEvenWithoutEvidence`、`TestM2RentalIntegration/TopicScopedCorpus` |
 | 欠薪咨询两次检索后同批读取六条原文 | 曾耗尽 8 次工具额度而仅展示资料。现为提交保留一次额度，跳过的读取按 ID 回填 tool_budget，不计入已读。 | `TestWageBatchReservesSubmission`（合成回放） |
 | 剩一次模型或工具调用时仍继续检索 | 最后一次机会只提供终止工具，首轮预算仍须容纳当前事实和工具。 | `TestLastOpportunityOnlyOffersTerminalTools`、`TestCalculationContextStaysWithCurrentQuestionUnderBudgetPressure` |

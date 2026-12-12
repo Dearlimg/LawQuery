@@ -20,6 +20,7 @@ import (
 	"LawQuery/migrations"
 	"LawQuery/pkg/deepseek"
 	"LawQuery/pkg/embedding"
+	"LawQuery/pkg/officialweb"
 	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/redis/go-redis/v9"
 )
@@ -103,7 +104,15 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	if model != nil {
 		model = usage.MeterModel(model)
 	}
+	go func() {
+		if err := repository.WarmIndex(ctx); err != nil {
+			logger.Warn("lexical index warmup unavailable")
+		}
+	}()
 	service := consultation.New(model, repository, limits, logger)
+	if os.Getenv("LAWQUERY_WEB_SEARCH") != "off" {
+		service.WithWeb(officialweb.New(os.Getenv("BRAVE_SEARCH_API_KEY")))
+	}
 	router := controller.New(controller.Dependencies{
 		MySQL:    migrations.CheckMySQL(mysql),
 		Redis:    func(ctx context.Context) error { return cache.Ping(ctx).Err() },

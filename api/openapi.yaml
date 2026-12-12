@@ -988,6 +988,17 @@ components:
           enum: [completed, timeout, user_cancelled, token_budget, quota_exhausted, tool_budget, model_budget, model_error, invalid_model_output, terminal_rejected]
         corpus_release_id: {type: [string, 'null']}
         verified_on: {type: [string, 'null'], format: date}
+        web_references:
+          type: array
+          description: Live official links, separate from reviewed legal citations.
+          items:
+            type: object
+            required: [title, url, checked_at]
+            properties:
+              title: {type: string}
+              url: {type: string, format: uri}
+              checked_at: {type: string, format: date-time}
+              excerpt: {type: string}
         safety_notice: {type: string, description: General safety guidance shown separately from legal findings.}
         issues:
           type: array
@@ -995,7 +1006,7 @@ components:
             type: object
             required: [status, text, citation_ids]
             properties:
-              topic: {enum: [labor, injury, rental, contract]}
+              topic: {enum: [labor, injury, rental, contract, family, inheritance, property, personality, civil_general, tort]}
               status: {$ref: '#/components/schemas/ConsultationStatus'}
               text: {type: string}
               citation_ids:

@@ -1,6 +1,12 @@
 # LawQuery
 
-LawQuery 面向中国大陆劳动争议和民事合同纠纷。Go 单体嵌入原生 HTML、CSS 和 JavaScript。打开首页即可开始匿名咨询、查询已审核的法条原文、停止生成或重新开始对话。接口见 [OpenAPI](api/openapi.yaml)。
+LawQuery 面向中国大陆法律检索与咨询。已收录领域及验证范围见[知识库说明](data/corpus/README.md)。Go 单体嵌入原生 HTML、CSS 和 JavaScript。打开首页即可开始匿名咨询、查询已审核的法条原文、停止生成或重新开始对话。接口见 [OpenAPI](api/openapi.yaml)。
+
+## 检索与官方网页
+
+咨询采用快照内的中文 BM25、向量检索和加权 RRF 融合。查原文仍按法规名、条号和日期精确查询。领域覆盖、工具边界与验收方法见[第二阶段说明](docs/superpowers/plans/2026-12-12-stage2-retrieval.md)。
+
+默认允许 web_search 实时核对预设的官方页面。设置 LAWQUERY_WEB_SEARCH=off 关闭。可选 BRAVE_SEARCH_API_KEY 用来扩展政府网站链接搜索，密钥只注入后端环境。前端把联网参考和审核依据分开展示。
 
 ## 本地启动
 

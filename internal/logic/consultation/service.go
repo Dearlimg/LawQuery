@@ -12,6 +12,7 @@ import (
 	"LawQuery/internal/dao/corpus"
 	"LawQuery/internal/logic/agent"
 	"LawQuery/internal/status"
+	"LawQuery/pkg/officialweb"
 )
 
 type Corpus interface {
@@ -27,16 +28,17 @@ type Issue struct {
 }
 
 type Result struct {
-	SafetyNotice   string            `json:"safety_notice,omitempty"`
-	RunID          string            `json:"run_id"`
-	ConversationID string            `json:"conversation_id"`
-	Route          Route             `json:"route"`
-	Status         status.Code       `json:"status"`
-	StopReason     status.Code       `json:"stop_reason,omitempty"`
-	VerifiedOn     *string           `json:"verified_on"`
-	SnapshotID     *string           `json:"corpus_release_id"`
-	Issues         []Issue           `json:"issues"`
-	Citations      []corpus.Citation `json:"citations"`
+	WebReferences  []officialweb.Reference `json:"web_references,omitempty"`
+	SafetyNotice   string                  `json:"safety_notice,omitempty"`
+	RunID          string                  `json:"run_id"`
+	ConversationID string                  `json:"conversation_id"`
+	Route          Route                   `json:"route"`
+	Status         status.Code             `json:"status"`
+	StopReason     status.Code             `json:"stop_reason,omitempty"`
+	VerifiedOn     *string                 `json:"verified_on"`
+	SnapshotID     *string                 `json:"corpus_release_id"`
+	Issues         []Issue                 `json:"issues"`
+	Citations      []corpus.Citation       `json:"citations"`
 }
 
 func (r Result) AsCancelled() Result {
@@ -87,11 +89,15 @@ var progressText = map[Progress]string{
 }
 
 type Service struct {
+	web    *officialweb.Client
 	model  agent.Model
 	corpus Corpus
 	limits agent.Limits
 	logger *slog.Logger
 }
+
+// WithWeb enables searches for public service information at initialization.
+func (s *Service) WithWeb(client *officialweb.Client) *Service { s.web = client; return s }
 
 func New(model agent.Model, source Corpus, limits agent.Limits, logger *slog.Logger) *Service {
 	return &Service{model: model, corpus: source, limits: limits, logger: logger}
@@ -194,6 +200,9 @@ func (s *Service) run(ctx context.Context, input Input, history []Turn, progress
 
 	state := newRunState(s.corpus, snapshot, emit)
 	state.topics = topics
+	state.question = input.Message
+	state.web = s.web
+	state.regionContext = locationContext(input.Message, history)
 	state.identityFollowup = slices.Equal(topics, []string{"labor"}) &&
 		materialFollowup.MatchString(input.Message) && strings.Contains(input.Message, "身份证")
 	runner, err := agent.New(s.model, state.tools(), s.limits)
@@ -221,6 +230,9 @@ func (s *Service) run(ctx context.Context, input Input, history []Turn, progress
 	stage := ProgressSearching
 	calculationFacts := currentCalculationFacts(input.Message)
 	turn := modelTurn(input.Message, history, prepared.Facts, calculationFacts)
+	if hint := state.proceduralHint(); hint != "" {
+		turn.System = append(turn.System, agent.Message{Role: agent.RoleSystem, Content: hint})
+	}
 	for _, fact := range calculationFacts {
 		state.mathFacts[fact.ID] = fact
 	}
@@ -248,12 +260,19 @@ func (s *Service) run(ctx context.Context, input Input, history []Turn, progress
 	run := runner.RunTurn(ctx, turn, observeFn, onChunk)
 	tokens = run.Tokens
 	result.StopReason = run.StopReason
+	if run.StopReason != status.UserCancelled {
+		result.WebReferences = state.links
+	}
 	if run.StopReason == status.Completed {
 		var answer submittedAnswer
 		if err := json.Unmarshal(run.Answer, &answer); err != nil || len(answer.Issues) == 0 {
 			return issue(result, status.ServiceUnavailable, "咨询服务暂不可用。"), status.InternalError
 		}
 		result.Issues, result.Citations = answer.Issues, state.cited(answer.Issues)
+		result.WebReferences = state.completeReferences(ctx)
+		if ctx.Err() != nil {
+			return stopped(result, ctx.Err())
+		}
 		result.Status = overallStatus(answer.Issues)
 		return result, status.OK
 	}

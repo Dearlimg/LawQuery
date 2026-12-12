@@ -12,6 +12,7 @@ import (
 	"LawQuery/internal/dao/corpus"
 	"LawQuery/internal/logic/agent"
 	"LawQuery/internal/status"
+	"LawQuery/pkg/officialweb"
 )
 
 const (
@@ -26,18 +27,22 @@ const (
 )
 
 type runState struct {
-	source           Corpus
-	snapshot         corpus.Snapshot
-	byQuery          map[string][]corpus.Citation
-	byID             map[string]corpus.Citation
-	read             map[string]bool
-	order            []string
-	mathFacts        map[string]calculationFact
-	calculations     map[string]calculation
-	emit             *Emitter
-	querySeq         int
-	topics           []string
-	identityFollowup bool
+	web                     *officialweb.Client
+	links                   []officialweb.Reference
+	question, regionContext string
+	webCalls                int
+	source                  Corpus
+	snapshot                corpus.Snapshot
+	byQuery                 map[string][]corpus.Citation
+	byID                    map[string]corpus.Citation
+	read                    map[string]bool
+	order                   []string
+	mathFacts               map[string]calculationFact
+	calculations            map[string]calculation
+	emit                    *Emitter
+	querySeq                int
+	topics                  []string
+	identityFollowup        bool
 }
 
 func newRunState(source Corpus, snapshot corpus.Snapshot, emit ...*Emitter) *runState {
@@ -60,7 +65,7 @@ func (s *runState) tools() []agent.Tool {
 		topicRequired = `,"topic"`
 		topicProperty = `"topic":{"enum":` + string(allowed) + `},`
 	}
-	return []agent.Tool{
+	tools := []agent.Tool{
 		{
 			Definition: agent.Definition{
 				Name:        searchStatutes,
@@ -71,13 +76,14 @@ func (s *runState) tools() []agent.Tool {
 				)),
 			},
 			Run:        s.search,
+			OnSuccess:  s.markExcerpts,
 			Replayable: true,
 		},
 		{
 			Definition: agent.Definition{
-				Name: getEvidence, Description: "根据本轮候选资料 ID 读取审核原文和官方来源。",
+				Name: getEvidence, Description: "优先用 ids 一次读取多条本轮候选原文。单条可用 id。两者只选一个。",
 				Parameters: json.RawMessage(
-					`{"type":"object","properties":{"id":{"type":"string","minLength":1}},"required":["id"],"additionalProperties":false}`,
+					`{"type":"object","properties":{"id":{"type":"string","minLength":1},"ids":{"type":"array","minItems":1,"maxItems":6,"items":{"type":"string"},"uniqueItems":true}},"additionalProperties":false}`,
 				),
 			},
 			Run:       s.get,
@@ -105,6 +111,7 @@ func (s *runState) tools() []agent.Tool {
 						"type":"object","additionalProperties":false,"required":["status","text","citation_ids"%s],
 						"properties":{%s"status":{"enum":[%q,%q,%q,%q,%q]},
 							"text":{"type":"string","maxLength":%d},
+                            "gap":{"enum":["other_costs","inspection_fee","court_fee","legal_aid","materials","trial_time","duration","location","procedure","law"]},
 							"citation_ids":{"type":"array","maxItems":%d,"uniqueItems":true,"items":{"type":"string"}},
 							"issue_id":{"type":"string","minLength":1,"maxLength":%d},
 							"calculation_ids":{"type":"array","maxItems":%d,"uniqueItems":true,"items":{"type":"string"}}}
@@ -116,9 +123,14 @@ func (s *runState) tools() []agent.Tool {
 			Run: s.submit, Terminal: true,
 		},
 	}
+	if s.web != nil {
+		tools = append(tools, s.webTool())
+	}
+	return tools
 }
 
 type candidate struct {
+	Excerpt      string `json:"excerpt,omitempty"`
 	Topic        string `json:"topic,omitempty"`
 	ID           string `json:"id"`
 	Title        string `json:"title"`
@@ -137,6 +149,15 @@ func (s *runState) search(ctx context.Context, args json.RawMessage) (json.RawMe
 	keyword := strings.TrimSpace(redact(input.Query))
 	if !validText(keyword, maxSearchRunes) || !validDate(input.ApplicableDate) {
 		return nil, agent.Rejection{Code: status.InvalidArguments}
+	}
+	if s.processingTime() && !includes(s.question, "终局", "不服") && !includes(keyword, "一审", "二审", "民事诉讼法", "法院审限") {
+		keyword = "劳动仲裁审理期限 结案 延长"
+	}
+	if focus := s.focus(); focus != "" && !strings.Contains(keyword, focus) && len([]rune(keyword)) <= maxSearchRunes-5 {
+		keyword += " 劳动" + focus
+	}
+	if s.focus() == "" && includes(s.question, "拖欠工资", "欠薪") && includes(s.question, "怎么办", "怎么处理", "如何处理") && len([]rune(keyword)) < maxSearchRunes-8 {
+		keyword += " 拖欠工资处理"
 	}
 	queryKey := input.ApplicableDate + "\n" + keyword
 	started := time.Now()
@@ -178,7 +199,11 @@ func (s *runState) search(ctx context.Context, args json.RawMessage) (json.RawMe
 				s.emit.SourceDocument(HitsFrom([]corpus.Citation{source})[0])
 			}
 		}
-		candidates = append(candidates, candidate{
+		var excerpt string
+		if s.anchor(source) {
+			excerpt = source.Excerpt
+		}
+		candidates = append(candidates, candidate{Excerpt: excerpt,
 			ID: source.ID, Title: source.Title, Article: source.Article, DocumentType: source.DocumentType, Topic: source.Topic,
 		})
 	}
@@ -202,9 +227,26 @@ func (s *runState) searchTopics(keyword string) []string {
 }
 
 func (s *runState) get(_ context.Context, args json.RawMessage) (json.RawMessage, error) {
-	var input struct{ ID string }
+	var input struct {
+		ID  string
+		IDs []string
+	}
 	if err := json.Unmarshal(args, &input); err != nil {
 		return nil, agent.Rejection{Code: status.InvalidArguments}
+	}
+	if len(input.IDs) > 0 {
+		if input.ID != "" || len(input.IDs) > maxCitations {
+			return nil, agent.Rejection{Code: status.InvalidArguments}
+		}
+		var docs []corpus.Citation
+		for _, id := range input.IDs {
+			doc, exists := s.byID[id]
+			if !exists {
+				return nil, agent.Rejection{Code: status.InvalidCitation}
+			}
+			docs = append(docs, doc)
+		}
+		return json.Marshal(docs)
 	}
 	evidence, ok := s.byID[input.ID]
 	if !ok {
@@ -214,6 +256,13 @@ func (s *runState) get(_ context.Context, args json.RawMessage) (json.RawMessage
 }
 
 func (s *runState) markRead(result json.RawMessage) {
+	var batch []struct{ ID string }
+	if json.Unmarshal(result, &batch) == nil {
+		for _, doc := range batch {
+			s.read[doc.ID] = true
+		}
+		return
+	}
 	var evidence struct{ ID string }
 	if json.Unmarshal(result, &evidence) == nil && evidence.ID != "" {
 		s.read[evidence.ID] = true
@@ -228,6 +277,7 @@ func (s *runState) submit(_ context.Context, args json.RawMessage) (json.RawMess
 	var input struct {
 		Issues []struct {
 			Issue
+			Gap            string   `json:"gap"`
 			IssueID        string   `json:"issue_id"`
 			CalculationIDs []string `json:"calculation_ids"`
 		} `json:"issues"`
@@ -280,6 +330,17 @@ func (s *runState) submit(_ context.Context, args json.RawMessage) (json.RawMess
 					Hint: "answered 需要本轮已读的直接相关法条，案例和问答仅作辅助。",
 				}
 			}
+			if gap := s.unsupported(item); gap != "" {
+				if gap == "unrelated" {
+					if len(s.topics) <= 1 {
+						continue
+					}
+					return nil, agent.Rejection{Code: status.InvalidArguments, Hint: "请删除历史事项，只答当前问题。"}
+				}
+				item.Status = status.InsufficientEvidence
+				item.Text = s.missing(gap)
+				item.CitationIDs = []string{}
+			}
 			if !validText(item.Text, maxIssueRunes) {
 				return nil, agent.Rejection{Code: status.InvalidArguments}
 			}
@@ -290,9 +351,9 @@ func (s *runState) submit(_ context.Context, args json.RawMessage) (json.RawMess
 		case status.NeedsReview:
 			item.Text = "当前资料不足以核对适用条件或版本，需要进一步核实。"
 		case status.InsufficientEvidence:
-			item.Text = "当前审核资料不足以支持这一争点的结论。"
+			item.Text = s.missing(submitted.Gap)
 		case status.OutOfScope:
-			item.Text = "这一争点超出当前支持的劳动争议和民事合同范围。"
+			item.Text = "当前服务仅提供中国大陆法律信息。"
 		default:
 			return nil, agent.Rejection{Code: status.InvalidArguments}
 		}
@@ -311,6 +372,7 @@ func (s *runState) submit(_ context.Context, args json.RawMessage) (json.RawMess
 			Hint: "请分别提交以下主题的处理结果，缺证据的主题也要给出状态：" + strings.Join(s.topics, "、"),
 		}
 	}
+	s.cleanAnswer(&answer)
 	return json.Marshal(answer)
 }
 

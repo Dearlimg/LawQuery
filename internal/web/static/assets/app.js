@@ -470,7 +470,7 @@ function renderResult(turn, result, research) {
   for (const citation of result.citations || []) {
     if (citation.id && !cards.has(citation.id)) cards.set(citation.id, citationCard(citation, cards.size + 1, numbered));
   }
-  const topicLabels = new Map([['injury', '人身伤害'], ['labor', '劳动争议'], ['rental', '租赁'], ['contract', '合同']]);
+  const topicLabels = new Map([['injury', '人身伤害'], ['labor', '劳动争议'], ['rental', '租赁'], ['contract', '合同'], ['family','婚姻家庭'], ['inheritance','继承'], ['property','物权'], ['personality','人格权'], ['civil_general','民法总则'], ['tort','侵权责任']]);
   for (const issue of issues) {
     if (topicLabels.has(issue.topic)) body.append(element('h3', '', topicLabels.get(issue.topic)));
     const showLabel = issues.length > 1 || !['answered', 'source_lookup'].includes(issue.status);
@@ -481,6 +481,24 @@ function renderResult(turn, result, research) {
     body.append(element('p', 'response-text', issueLabels.get(result.status) || '本次请求未返回可显示的结果。'));
   }
   turn.content.append(body);
+
+  if (result.web_references?.length && !stopped) {
+    const section = element('section', 'citations web-references');
+    section.append(element('h3', '', '联网参考 · 官方网页'));
+    for (const ref of result.web_references) {
+      const href = validSourceURL(ref.url);
+      if (!href || !href.startsWith('https://') || !new URL(href).hostname.endsWith('.gov.cn')) continue;
+      const link = element('a', '', ref.title);
+      Object.assign(link, { href, target: '_blank', rel: 'noopener noreferrer' });
+      const card = element('div', 'response-text');
+      card.append(link, element('small', '', ' · ' + new URL(href).hostname + ' · 检索于 ' +
+        new Date(ref.checked_at).toLocaleString('zh-CN')));
+      if (ref.excerpt) card.append(element('p', '', ref.excerpt));
+      section.append(card);
+    }
+    section.append(element('small', '', '网页信息可能更新，请打开原文核实适用条件。'));
+    if (section.childElementCount > 2) turn.content.append(section);
+  }
 
   if (cards.size) {
     const citations = element('section', 'citations');

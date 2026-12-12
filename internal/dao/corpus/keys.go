@@ -136,3 +136,8 @@ func removeSpace(s string) string {
 		return r
 	}, s)
 }
+
+// MatchesArticle compares an explicit answer reference with the canonical passage key.
+func (c Citation) MatchesArticle(label string) bool {
+	return c.DocumentType == DocumentStatute && c.Article != "" && articleKey(label) == c.Article
+}
