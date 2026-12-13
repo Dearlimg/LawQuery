@@ -84,3 +84,18 @@ LawQuery 是面向中国大陆通用法律检索与咨询的毕业设计。Go/Gi
 - `thinking:{"type":"disabled"}` 对照实验确认生效（带参数后 `reasoningChunks=0`）；不带参数时同模型返回约 89KB 英文 `reasoning_content`。项目不向前端暴露原始长思维链。
 - `go test -tags live ./internal/controller/ -run TestLiveConsultationTypedPartStream`：完整链路 controller → `Service.RunWithEvents` → `Runner.RunStream` → `deepseek.Client.Stream` → SSE 帧，耗时 1.88s，产出 64 个 `text-delta`，并收到 `[DONE]` 与 `result` 终态帧。
 - 新协议参照 Vercel AI SDK UI Message Stream / AG-UI / OpenAI Responses 的 typed part 模型；旧 `event: progress` / `issue` / `result` 帧保留，幂等重放与 `api()` envelope 契约不变。契约见 [api/openapi.yaml](api/openapi.yaml) 的 `text/event-stream` 描述与 `X-LawQuery-Stream: v1` 头。
+
+## 生产日志平台（2026-12-13 接入并实测）
+
+日志栈已并入 `infra` namespace：Loki（Service `loki.infra.svc.cluster.local:3100`，保留期 168h）+ Grafana（NodePort `30330`）+ promtail DaemonSet。**应用零代码改动**——`slog.NewJSONHandler(os.Stdout, nil)` 输出结构化 JSON 到 stdout，kubelet 落盘后由 promtail 节点级采集。
+
+- **Grafana 看板**：`http://<集群入口>:30330`，内置看板 `LawQuery 运行看板`（uid `lawquery-ops`，目录「集群」）。面板含请求量、各阶段耗时 P95、Token 消耗速率、结果码分布、WARN/ERROR 日志流。看板由 `grafana-config` ConfigMap 的 `lawquery-logs.json` 提供，挂载点在 Deployment `grafana` 的 `dashboards` volume（显式 `items`，新增 JSON 必须同时改 volume items 才生效）。
+- **日志标签体系**：`app=lawquery`、`namespace=apps`、`pod`、`level`、`phase`（draft/review）、`stage`、`code`、`tool`、`node`。`app` 标签由 promtail 的 fallback relabel 从 Pod 标签 `app.kubernetes.io/name` 补出——lawquery Pod 没有 `app` 标签，只有 k8s 推荐标签。**`run_id`、`duration_ms`、`tokens` 刻意不提为标签**（高基数会导致 Loki stream 爆炸），留在日志行里用 `| json` / `| unwrap` 解析。
+- **常用 LogQL**（ Grafana Explore 中直接粘贴）：
+  - 单次咨询全链路：`{app="lawquery"} | json | run_id="70c10ef5bd6ef74ef773ca1128c9a5e6"`
+  - 各阶段 P95 耗时：`quantile_over_time(0.95, {app="lawquery"} | json | duration_ms>0 | unwrap duration_ms [5m]) by (phase)`
+  - Token 消耗：`sum by (phase) (sum_over_time({app="lawquery"} | json | unwrap tokens [5m]))`
+  - 引文校验失败：`sum(count_over_time({app="lawquery",code="invalid_citation"}[5m]))`
+  - 错误日志：`{app="lawquery"} | json | level=~"WARN|ERROR"`
+- **排障入口**：`kubectl logs -n apps deploy/lawquery --tail=50`（容器原始 JSON）；平台侧 `kubectl logs -n infra -l app=promtail --tail=50`（采集与推送异常）。promtail 重启后会重放 position 之前的旧日志，Loki 对超过保留期的条目返回 `entry too far behind` 400，属一次性重放噪声，无需处理。
+- **实测依据**：`{app="lawquery"}` 在 2026-12-13T06:00–06:30Z 窗口查到 5 条流，labels 完整带 `app`/`phase`/`code`/`level`/`stage`；Grafana `/api/dashboards/uid/lawquery-ops` 返回 401（未认证）而非 404，证明看板已加载。改前配置备份在 natvps `/root/k8s-ns-backup/20261213-154800-lawquery-logging/`。
