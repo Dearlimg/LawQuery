@@ -89,11 +89,19 @@ var progressText = map[Progress]string{
 }
 
 type Service struct {
-	web    *officialweb.Client
-	model  agent.Model
-	corpus Corpus
-	limits agent.Limits
-	logger *slog.Logger
+	reviewEnabled bool
+	web           *officialweb.Client
+	model         agent.Model
+	corpus        Corpus
+	limits        agent.Limits
+	logger        *slog.Logger
+}
+
+// WithApplicabilityReview reserves a separate verification step inside this run's
+// shared deadline, model call, tool and token limits.
+func (s *Service) WithApplicabilityReview() *Service {
+	s.reviewEnabled = true
+	return s
 }
 
 // WithWeb enables searches for public service information at initialization.
@@ -161,9 +169,13 @@ func (s *Service) run(ctx context.Context, input Input, history []Turn, progress
 	if input.Mode == RouteAgent {
 		question, prior = feedbackQuestion(input.Message, history)
 	}
-	topics := consultationTopics(question, prior)
-	if input.Mode == RouteAgent && slices.Contains(topics, "injury") {
+	matter := buildMatter(question, prior)
+	topics := matter.Focus
+	if input.Mode == RouteAgent && matter.needsSafety() {
 		result.SafetyNotice = "如仍有危险，请先到安全地点并拨打 110。受伤请及时就医，紧急情况拨打 120。"
+		if matter.Risk == "immediate" {
+			result.SafetyNotice = "如果对方就在附近或你正面临危险，请先避开对方，到安全处立即拨打 110，说明位置和正在发生的情况。不要为取证靠近对方。受伤需要急救请拨打 120。"
+		}
 		if emit != nil && emit.Enabled() {
 			emit.Status("safety", result.SafetyNotice, StateRunning)
 		}
@@ -202,6 +214,10 @@ func (s *Service) run(ctx context.Context, input Input, history []Turn, progress
 		return s.lookup(ctx, input, result, snapshot)
 	}
 
+	prior = prior[matter.start:]
+	if matter.start > 0 || newMatter.MatchString(question) || (len(prior) > 0 && newMatter.MatchString(prior[0].Message)) {
+		prepared.Facts = nil
+	}
 	state := newRunState(s.corpus, snapshot, emit)
 	state.topics = topics
 	state.question = question
@@ -210,14 +226,19 @@ func (s *Service) run(ctx context.Context, input Input, history []Turn, progress
 	state.regionContext = locationContext(question, prior)
 	state.identityFollowup = slices.Equal(topics, []string{"labor"}) &&
 		materialFollowup.MatchString(question) && strings.Contains(question, "身份证")
-	runner, err := agent.New(s.model, state.tools(), s.limits)
+	draftLimits := s.limits
+	if s.reviewEnabled {
+		draftLimits.ModelCalls = max(1, draftLimits.ModelCalls-1)
+		draftLimits.ToolCalls = max(1, draftLimits.ToolCalls-1)
+	}
+	runner, err := agent.New(s.model, state.tools(), draftLimits)
 	if err != nil {
 		if s.logger != nil {
 			s.logger.Error("invalid agent configuration", "run_id", result.RunID, "error_type", "tool_schema")
 		}
 		return issue(result, status.ServiceUnavailable, "咨询服务暂不可用。"), status.InternalError
 	}
-	logEvent := s.observe(result.RunID)
+	logEvent := s.observe(result.RunID, "draft")
 
 	// 流式能力是可选的：模型实现了 StreamingModel 才走 RunStream，
 	// 否则退回 Complete，结果就绪后由 EmitFallbackAnswer 事后分片。
@@ -234,7 +255,9 @@ func (s *Service) run(ctx context.Context, input Input, history []Turn, progress
 
 	stage := ProgressSearching
 	calculationFacts := currentCalculationFacts(question)
-	turn := modelTurn(question, prior, prepared.Facts, calculationFacts)
+	recent := prior[max(0, len(prior)-recentTurns):]
+	turn := modelTurn(question, recent, prepared.Facts, calculationFacts)
+	matter.bind(&turn)
 	if state.rephrasing {
 		feedbackContext(&turn, input.Message, history)
 	}
@@ -276,26 +299,44 @@ func (s *Service) run(ctx context.Context, input Input, history []Turn, progress
 	if run.StopReason != status.UserCancelled {
 		result.WebReferences = state.links
 	}
-	if run.StopReason == status.Completed {
-		var answer submittedAnswer
+	budgetStop := run.StopReason == status.ModelBudget || run.StopReason == status.TokenBudget ||
+		run.StopReason == status.ToolBudget
+	var answer submittedAnswer
+	switch {
+	case run.StopReason == status.Completed:
 		if err := json.Unmarshal(run.Answer, &answer); err != nil || len(answer.Issues) == 0 {
 			return issue(result, status.ServiceUnavailable, "咨询服务暂不可用。"), status.InternalError
 		}
+	case len(state.partial) > 0 && (budgetStop || run.StopReason == status.TerminalRejected):
+		answer.Issues = state.partial
+	}
+	if len(answer.Issues) > 0 {
+		if s.reviewEnabled && overallStatus(answer.Issues) == status.Answered {
+			if emit != nil && emit.Enabled() {
+				emit.Status("checking", "正在逐项核对适用条件和例外", StateRunning)
+			}
+			data := state.reviewData(matter, answer.Issues)
+			checked, audit := s.review(ctx, data, run, s.observe(result.RunID, "review"))
+			tokens += audit.Tokens
+			if ctx.Err() != nil {
+				return stopped(result, ctx.Err())
+			}
+			if audit.StopReason != status.Completed {
+				result.StopReason = audit.StopReason
+				result.Citations = state.cited(answer.Issues)
+				return issue(result, status.RetrievalOnly, incompleteMessage(audit.StopReason)), status.OK
+			}
+			data.apply(answer.Issues, checked)
+			state.cleanAnswer(&answer)
+		}
 		result.Issues, result.Citations = answer.Issues, state.cited(answer.Issues)
-		result.WebReferences = state.completeReferences(ctx)
+		if run.StopReason == status.Completed {
+			result.WebReferences = state.completeReferences(ctx)
+		}
 		if ctx.Err() != nil {
 			return stopped(result, ctx.Err())
 		}
 		result.Status = overallStatus(answer.Issues)
-		return result, status.OK
-	}
-
-	budgetStop := run.StopReason == status.ModelBudget || run.StopReason == status.TokenBudget ||
-		run.StopReason == status.ToolBudget
-	if len(state.partial) > 0 && (budgetStop || run.StopReason == status.TerminalRejected) {
-		result.Issues = state.partial
-		result.Citations = state.cited(result.Issues)
-		result.Status = status.Answered
 		return result, status.OK
 	}
 	result.Citations = state.evidence()
@@ -383,7 +424,7 @@ func overallStatus(issues []Issue) status.Code {
 	return issues[0].Status
 }
 
-func (s *Service) observe(runID string) func(agent.Event) {
+func (s *Service) observe(runID, phase string) func(agent.Event) {
 	if s.logger == nil {
 		return func(agent.Event) {}
 	}
@@ -392,7 +433,7 @@ func (s *Service) observe(runID string) func(agent.Event) {
 		if event.Code == status.UnknownTool || event.Kind != agent.EventTool {
 			tool = ""
 		}
-		s.logger.Info("consultation agent", "run_id", runID, "stage", event.Kind, "tool", tool, "code", event.Code,
+		s.logger.Info("consultation agent", "run_id", runID, "phase", phase, "stage", event.Kind, "tool", tool, "code", event.Code,
 			"duration_ms", event.Duration.Milliseconds(), "tokens", event.Tokens)
 	}
 }

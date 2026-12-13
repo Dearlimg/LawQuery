@@ -22,7 +22,6 @@ const (
 	workspaceFinishTime  = 4 * time.Second
 	workspaceRunGrace    = 6 * time.Second
 	stopPollInterval     = 400 * time.Millisecond
-	promptRecentTurns    = 6
 )
 
 type workspaceConfig struct {

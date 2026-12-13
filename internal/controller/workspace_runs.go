@@ -155,9 +155,6 @@ func (h *workspaceHTTP) execute(
 	go watchRun(ctx, running, cancel)
 
 	history := admission.View.Turns
-	if len(history) > promptRecentTurns {
-		history = history[len(history)-promptRecentTurns:]
-	}
 	if input.Mode == consultation.RouteAgent {
 		prepared.Facts = olderFacts(admission.View.Facts, history)
 		if who.UserID != 0 {

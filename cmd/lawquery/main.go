@@ -109,7 +109,7 @@ func run(ctx context.Context, logger *slog.Logger) error {
 			logger.Warn("lexical index warmup unavailable")
 		}
 	}()
-	service := consultation.New(model, repository, limits, logger)
+	service := consultation.New(model, repository, limits, logger).WithApplicabilityReview()
 	if os.Getenv("LAWQUERY_WEB_SEARCH") != "off" {
 		service.WithWeb(officialweb.New(os.Getenv("BRAVE_SEARCH_API_KEY")))
 	}

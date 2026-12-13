@@ -65,7 +65,7 @@ func TestLiveWageJourney(t *testing.T) {
 	}
 	limits := agent.DefaultLimits()
 	limits.Timeout = model.Timeout
-	svc := New(deepseek.New(model.URL, model.APIKey, model.Model, model.Timeout), store, limits, slog.Default()).WithWeb(officialweb.New(os.Getenv("BRAVE_SEARCH_API_KEY")))
+	svc := New(deepseek.New(model.URL, model.APIKey, model.Model, model.Timeout), store, limits, slog.Default()).WithApplicabilityReview().WithWeb(officialweb.New(os.Getenv("BRAVE_SEARCH_API_KEY")))
 	var history []Turn
 	for n, q := range wageJourney {
 		result, code := svc.Run(t.Context(), Input{Message: q}, history)

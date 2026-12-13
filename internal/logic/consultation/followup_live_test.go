@@ -82,7 +82,7 @@ func TestLiveLatestQuestionRelevance(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			source := &followupCorpus{contractOnly: tc.contractOnly}
-			service := New(model, source, agent.DefaultLimits(), nil)
+			service := New(model, source, agent.DefaultLimits(), nil).WithApplicabilityReview()
 			emit := NewEmitter("", func(int64, Part) {})
 			result, code := service.RunWithEvents(t.Context(), Input{Message: tc.question}, history, emit)
 			t.Logf("queries=%q issues=%+v", source.queries, result.Issues)
@@ -105,7 +105,7 @@ func TestLiveLatestQuestionRelevance(t *testing.T) {
 	}
 	t.Run("missing referent", func(t *testing.T) {
 		source := &followupCorpus{}
-		service := New(model, source, agent.DefaultLimits(), nil)
+		service := New(model, source, agent.DefaultLimits(), nil).WithApplicabilityReview()
 		result, code := service.Run(t.Context(), Input{Message: "你说的第二项要怎么保存？"}, nil)
 		t.Logf("queries=%q issues=%+v", source.queries, result.Issues)
 		if code != status.OK || result.Status != status.NeedsClarification || len(source.queries) != 0 {

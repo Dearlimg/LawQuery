@@ -224,6 +224,9 @@ func (s *runState) search(ctx context.Context, args json.RawMessage) (json.RawMe
 }
 
 func (s *runState) searchTopics(keyword string) []string {
+	if slices.Equal(s.topics, []string{"injury"}) {
+		return s.topics
+	}
 	topics := corpus.SearchTopics(keyword)
 	if len(s.topics) == 0 {
 		return topics

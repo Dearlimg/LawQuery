@@ -1198,6 +1198,7 @@ async function finishRequest(request, view, code, data) {
   }
 
   renderHeader(turn);
+  if (view.safety) turn.content.append(view.safety);
   const feedback = errorMessages.get(code) || '暂时无法获取结果，请重试。';
   turn.content.append(element('p', 'response-text', feedback));
   if (code !== codes.badRequest && code !== codes.tooLarge) {
@@ -1257,6 +1258,7 @@ async function submit(input, key = createKey(), previousTurn = null) {
     view.resetDrafts();
     const feedback = '连接中断，暂时无法确认结果。请重试这条请求。';
     renderHeader(turn);
+    if (view.safety) turn.content.append(view.safety);
     turn.content.append(element('p', 'response-text', feedback));
     appendRetry(request, { replay: true });
     announce(feedback);

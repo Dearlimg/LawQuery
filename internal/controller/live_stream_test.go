@@ -42,7 +42,7 @@ func TestLiveConsultationTypedPartStream(t *testing.T) {
 		t.Skip("DEEPSEEK_API_KEY not set; run with -tags live after exporting the key")
 	}
 	client := deepseek.New("https://api.deepseek.com/chat/completions", key, "deepseek-flash", 30*time.Second)
-	service := consultation.New(client, liveCorpus{}, agent.DefaultLimits(), nil)
+	service := consultation.New(client, liveCorpus{}, agent.DefaultLimits(), nil).WithApplicabilityReview()
 	server := httptest.NewServer(New(Dependencies{}, WithConsultations(service)))
 	defer server.Close()
 	httpClient := server.Client()
