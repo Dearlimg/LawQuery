@@ -92,7 +92,8 @@ LawQuery 是面向中国大陆通用法律检索与咨询的毕业设计。Go/Gi
 
 日志栈已并入 `infra` namespace：Loki（Service `loki.infra.svc.cluster.local:3100`，保留期 168h）+ Grafana（NodePort `30330`）+ promtail DaemonSet。**应用零代码改动**——`slog.NewJSONHandler(os.Stdout, nil)` 输出结构化 JSON 到 stdout，kubelet 落盘后由 promtail 节点级采集。
 
-- **Grafana 看板**：`http://<集群入口>:30330`，内置看板 `LawQuery 运行看板`（uid `lawquery-ops`，目录「集群」）。面板含请求量、各阶段耗时 P95、Token 消耗速率、结果码分布、WARN/ERROR 日志流。看板由 `grafana-config` ConfigMap 的 `lawquery-logs.json` 提供，挂载点在 Deployment `grafana` 的 `dashboards` volume（显式 `items`，新增 JSON 必须同时改 volume items 才生效）。
+- **Grafana 看板（浏览器入口）**：`https://121.40.235.227:8003`，与 K8s Dashboard 的 `8002` 一样是 aliyun nginx mTLS 入口，**复用同一张客户端证书**（`tmp/dashboard-mtls/dashboard-client.p12`，导入密码 `dashboard`），浏览器无需额外配置即可免登录。 admin 凭据由 nginx 从 Secret 读取并以 Basic Auth 头注入，不落配置文件。NodePort `30330` 不能直接公网访问（Grafana Pod 固定在 natvps 节点，aliyun 上无 Pod；NAT VPS 转发返回 502）。入口依赖 aliyun `grafana-proxy.service`（port-forward `127.0.0.1:8444` → svc/grafana）+ `/etc/nginx/sites-available/grafana-mtls`，且 ECS 安全组须放行 `8003/TCP`。
+- **看板内容**：内置 `LawQuery 运行看板`（uid `lawquery-ops`，目录「集群」），面板含请求量、各阶段耗时 P95、Token 消耗速率、结果码分布、WARN/ERROR 日志流。看板由 `grafana-config` ConfigMap 的 `lawquery-logs.json` 提供，挂载点在 Deployment `grafana` 的 `dashboards` volume（显式 `items`，新增 JSON 必须同时改 volume items 才生效）。
 - **日志标签体系**：`app=lawquery`、`namespace=apps`、`pod`、`level`、`phase`（draft/review）、`stage`、`code`、`tool`、`node`。`app` 标签由 promtail 的 fallback relabel 从 Pod 标签 `app.kubernetes.io/name` 补出——lawquery Pod 没有 `app` 标签，只有 k8s 推荐标签。**`run_id`、`duration_ms`、`tokens` 刻意不提为标签**（高基数会导致 Loki stream 爆炸），留在日志行里用 `| json` / `| unwrap` 解析。
 - **常用 LogQL**（ Grafana Explore 中直接粘贴）：
   - 单次咨询全链路：`{app="lawquery"} | json | run_id="70c10ef5bd6ef74ef773ca1128c9a5e6"`
@@ -102,3 +103,4 @@ LawQuery 是面向中国大陆通用法律检索与咨询的毕业设计。Go/Gi
   - 错误日志：`{app="lawquery"} | json | level=~"WARN|ERROR"`
 - **排障入口**：`kubectl logs -n apps deploy/lawquery --tail=50`（容器原始 JSON）；平台侧 `kubectl logs -n infra -l app=promtail --tail=50`（采集与推送异常）。promtail 重启后会重放 position 之前的旧日志，Loki 对超过保留期的条目返回 `entry too far behind` 400，属一次性重放噪声，无需处理。
 - **实测依据**：`{app="lawquery"}` 在 2026-12-13T06:00–06:30Z 窗口查到 5 条流，labels 完整带 `app`/`phase`/`code`/`level`/`stage`；Grafana `/api/dashboards/uid/lawquery-ops` 返回 401（未认证）而非 404，证明看板已加载。改前配置备份在 natvps `/root/k8s-ns-backup/20261213-154800-lawquery-logging/`。
+- **浏览器入口排障**（在 aliyun 节点上）：无证书访问 `curl -k https://127.0.0.1:8003/api/health` 应返回 400，带 `--cert/--key`（`/etc/nginx/dashboard-ca/client.crt|key`）应返回 200；`systemctl is-active grafana-proxy.service` 须 active（port-forward 8444）；`ss -tlnp | grep 8003` 须有 nginx 监听。公网超时先查 ECS 安全组是否放行 8003。Basic Auth 头由 `/etc/nginx/conf.d/grafana-auth-header.conf` 的 map 提供（值已含 `Basic ` 前缀，配置里直接用 `$grafana_basic`，不可再拼前缀）。配置备份 `/root/grafana-entry-backup/`。
