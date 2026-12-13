@@ -41,6 +41,8 @@ func New(key string) *Client {
 
 type page struct{ title, link, phrase string }
 
+var ErrNoPage = errors.New("no matching official page")
+
 var pages = map[string]page{
 	"支付令申请费":   {"诉讼费用交纳办法", "https://www.samr.gov.cn/zw/zfxxgk/fdzdgknr/bgt/art/2023/art_b7b56c4657c64656894e66c7e1a993dc.html", "依法申请支付令"},
 	"劳动争议诉讼费":  {"诉讼费用交纳办法", "https://www.samr.gov.cn/zw/zfxxgk/fdzdgknr/bgt/art/2023/art_b7b56c4657c64656894e66c7e1a993dc.html", "劳动争议案件每件"},
@@ -75,7 +77,7 @@ func (c *Client) Search(ctx context.Context, topic, region string) ([]Reference,
 		}
 	}
 	if c.key == "" {
-		return nil, errors.New("no matching official page")
+		return nil, ErrNoPage
 	}
 	q := region + " " + topic + " (site:gov.cn OR site:court.gov.cn OR site:spp.gov.cn)"
 	raw, err := c.fetch(ctx, braveURL+"?count=10&q="+url.QueryEscape(q), true)

@@ -47,6 +47,9 @@ var gapLabels = map[string]string{
 }
 
 func (s *runState) missing(key string) string {
+	if key == "materials" && materialFollowup.MatchString(s.question) && includes(s.question, "证件", "身份证", "复印件") {
+		return "具体要出示哪些证件、是否要带原件或复印件以及份数，请向办理窗口确认。"
+	}
 	label := gapLabels[key]
 	if key == "" || key == "law" {
 		switch s.focus() {

@@ -222,12 +222,15 @@ func (s *Service) run(ctx context.Context, input Input, history []Turn, progress
 		prepared.Facts = nil
 	}
 	state := newRunState(s.corpus, snapshot, emit)
+	state.audit = &validationAudit{logger: s.logger, runID: result.RunID, phase: "draft"}
+	defer func() { state.audit.finish(result.Issues, len(result.Citations)) }()
+	state.semanticReview = s.reviewEnabled
 	state.topics = topics
 	state.question = question
 	state.rephrasing = question != input.Message
 	state.web = s.web
 	state.regionContext = locationContext(question, prior)
-	state.identityFollowup = slices.Equal(topics, []string{"labor"}) &&
+	state.identityFollowup = !s.reviewEnabled && slices.Equal(topics, []string{"labor"}) &&
 		materialFollowup.MatchString(question) && strings.Contains(question, "身份证")
 	draftLimits := s.limits
 	if s.reviewEnabled {
@@ -313,6 +316,7 @@ func (s *Service) run(ctx context.Context, input Input, history []Turn, progress
 		answer.Issues = state.partial
 	}
 	var reviewed []reviewClaim
+	explicitGaps := []Issue{}
 	if len(answer.Issues) > 0 && s.reviewEnabled && overallStatus(answer.Issues) == status.Answered {
 		if emit != nil && emit.Enabled() {
 			emit.Status("checking", "正在逐项核对适用条件和例外", StateRunning)
@@ -327,6 +331,7 @@ func (s *Service) run(ctx context.Context, input Input, history []Turn, progress
 				data = state.reviewData(matter, core)
 			}
 		}
+		state.audit.setPhase("review")
 		checked, audit := s.review(ctx, data, run, s.observe(result.RunID, "review"))
 		tokens += audit.Tokens
 		run.ModelCalls += audit.ModelCalls
@@ -342,21 +347,35 @@ func (s *Service) run(ctx context.Context, input Input, history []Turn, progress
 			answer.Issues = nil
 		} else {
 			reviewed = data.Claims
-			data.apply(answer.Issues, checked)
-			state.cleanAnswer(&answer)
+			for _, original := range answer.Issues {
+				if original.Status == status.InsufficientEvidence {
+					explicitGaps = append(explicitGaps, original)
+				}
+			}
+			retry := data.apply(answer.Issues, checked)
+			if overallStatus(answer.Issues) == status.Answered {
+				state.target = state.partialTarget(answer.Issues, retry)
+			}
 		}
 	}
-	if s.reviewEnabled && canRecover(result.StopReason, answer.Issues) {
+	if s.reviewEnabled && (state.target != nil || canRecover(result.StopReason, answer.Issues)) {
 		repaired, cost := s.recoverAnswer(ctx, state, matter, run, result.RunID, reviewed)
 		tokens += cost
 		if ctx.Err() != nil {
 			return stopped(result, ctx.Err())
 		}
 		if len(repaired) > 0 {
-			answer.Issues = repaired
-			state.cleanAnswer(&answer)
+			if state.target == nil {
+				// Preserve separately submitted gaps, never notices from a failed review.
+				answer.Issues = append(repaired, explicitGaps[:min(len(explicitGaps), maxIssues-len(repaired))]...)
+			} else {
+				answer.Issues[state.target.Index] = repaired[0]
+			}
 			result.StopReason = status.Completed
 		}
+	}
+	if len(answer.Issues) > 0 && s.reviewEnabled {
+		state.cleanAnswer(&answer)
 	}
 	if len(answer.Issues) == 0 && len(result.Citations) > 0 {
 		return issue(result, status.RetrievalOnly, incompleteMessage(result.StopReason)), status.OK

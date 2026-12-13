@@ -19,6 +19,8 @@ LawQuery 是面向中国大陆通用法律检索与咨询的毕业设计。Go/Gi
 
 ## Bad case
 
+- 2026-12-13：欠薪 → 我要携带什么证件？草稿有材料说明，终态零引用。Web 答复由模型逐项判断支持关系，程序核对已读来源、连续引文及事实定位，mixed 可局部重答并独立复核。快照 3、deepseek-flash 隔离回放最终两次均保留首轮 2 条及次轮 3 条引用，耗时 11.11 秒和 12.29 秒，六项语义对照两次通过。迭代中有漏项，终版仍有冗长及病句，不能据此判断全域可靠性。见 [校验和回归](docs/superpowers/specs/2026-12-13-answer-validation.md)。
+
 - 2026-12-13：16:32 欠薪咨询的 Loki、容器日志和 MySQL 用量记录显示，草稿已提交，复核工具参数错误被记为 model_budget，实际 6 次调用共 22,841 token。原日志无参数明细。新增 validation_rule 仅记录校验规则，明确复核引文须连续短摘。集群隔离 Pod 用原预算、快照 3 和 deepseek-flash 运行 TestLiveWageOverview（live 标签，LAWQUERY_WAGE_PROBE=1），末轮 3/3 均有投诉和仲裁及第 9、5 条引用，耗时 5.28–6.10 秒。仅此合成问法，未覆盖全部问题。
 
 - 2026-12-13：欠薪概述三次检索、四段草稿、11 条参考资料，复核失败直接返回处理上限。复核按引文输出量分批，单次复核格式错误与总预算耗尽分开处理，剩余预算可用于简答复核。回归见 TestReviewElevenSourcesInBatches、TestWageRecoveryAtBudgetBoundary、TestThreeSearchesElevenCitationsLastReview。模拟回放通过，线上具体停止原因和真模型效果待核实。

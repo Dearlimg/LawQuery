@@ -28,6 +28,9 @@ const (
 )
 
 type runState struct {
+	audit                     *validationAudit
+	semanticReview            bool
+	target                    *reviewClaim
 	rephrasing, retriedAnswer bool
 	partial                   []Issue
 	firstTool                 bool
@@ -63,6 +66,10 @@ func newRunState(source Corpus, snapshot corpus.Snapshot, emit ...*Emitter) *run
 }
 
 func (s *runState) tools() []agent.Tool {
+	description := "只答最新问题。一个 issue 只写一个完整结论，尽量控制在两句话内，保留条件及例外。只引用本轮已读原文。不能穷举无关字段或把部分依据说成全部要求。"
+	if materialFollowup.MatchString(s.question) {
+		description += "追问时聚焦上轮最主要的两种途径，每段约80字。问证件就明确说出需填写的证件号码类型，其他字段省略。未核实要求必须单列 materials 缺口，answered 只描述原文明确要求的事项，不评论没有规定什么，也不要在括号中加推论。"
+	}
 	var topicRequired, topicProperty string
 	if len(s.topics) > 1 {
 		allowed, _ := json.Marshal(s.topics)
@@ -110,7 +117,7 @@ func (s *runState) tools() []agent.Tool {
 		},
 		{
 			Definition: agent.Definition{
-				Name: submitAnswer, Description: "独立提交对用户最新问题的答复，第一句直接作答。answered 只引用本轮已完整读取的原文。",
+				Name: submitAnswer, Description: description,
 				Parameters: json.RawMessage(fmt.Sprintf(`{
 					"type":"object","additionalProperties":false,"required":["issues"],
 					"properties":{"issues":{"type":"array","minItems":1,"maxItems":%d,"items":{
@@ -355,11 +362,12 @@ func (s *runState) submit(_ context.Context, args json.RawMessage) (json.RawMess
 		return nil, agent.Rejection{Code: status.InvalidArguments}
 	}
 	s.partial = []Issue{}
+
 	var problem string
 	answer := submittedAnswer{Issues: make([]Issue, 0, len(input.Issues))}
 	issueIDs := make(map[string]bool)
 	covered := make(map[string]bool)
-	for _, submitted := range input.Issues {
+	for index, submitted := range input.Issues {
 		item := submitted.Issue
 		if len(s.topics) > 1 {
 			if !slices.Contains(s.topics, submitted.Topic) {
@@ -383,6 +391,7 @@ func (s *runState) submit(_ context.Context, args json.RawMessage) (json.RawMess
 		switch item.Status {
 		case status.Answered:
 			if reason := s.citationProblem(item); reason != "" {
+				s.audit.record(index, "citation_invalid", 0)
 				problem = reason
 				answer.Issues = append(answer.Issues, Issue{
 					Topic: item.Topic, Status: status.InsufficientEvidence, CitationIDs: []string{},
@@ -390,16 +399,18 @@ func (s *runState) submit(_ context.Context, args json.RawMessage) (json.RawMess
 				})
 				continue
 			}
-			if gap := s.unsupported(item); gap != "" {
-				if gap == "unrelated" {
-					if len(s.topics) <= 1 {
-						continue
+			if !s.semanticReview {
+				if gap := s.unsupported(item); gap != "" {
+					if gap == "unrelated" {
+						if len(s.topics) <= 1 {
+							continue
+						}
+						return nil, agent.Rejection{Code: status.InvalidArguments, Hint: "请删除历史事项，只答当前问题。"}
 					}
-					return nil, agent.Rejection{Code: status.InvalidArguments, Hint: "请删除历史事项，只答当前问题。"}
+					item.Status = status.InsufficientEvidence
+					item.Text = s.missing(gap)
+					item.CitationIDs = []string{}
 				}
-				item.Status = status.InsufficientEvidence
-				item.Text = s.missing(gap)
-				item.CitationIDs = []string{}
 			}
 			if !validText(item.Text, maxIssueRunes) {
 				return nil, agent.Rejection{Code: status.InvalidArguments}
@@ -455,7 +466,7 @@ func (s *runState) submit(_ context.Context, args json.RawMessage) (json.RawMess
 			return nil, agent.Rejection{Code: status.InvalidArguments, Hint: "只有预览，尚未读取法条。请用 get_evidence 查阅直接相关候选。没有匹配的条文时保留依据不足。"}
 		}
 	}
-	if s.focus() == "费用" && len(answer.Issues) < maxIssues {
+	if !s.semanticReview && s.focus() == "费用" && len(answer.Issues) < maxIssues {
 		for _, id := range s.order {
 			doc := s.byID[id]
 			if s.read[id] && s.anchor(doc) && doc.Article == "53" && strings.Contains(doc.Excerpt, "劳动争议仲裁不收费。") &&

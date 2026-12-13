@@ -3,6 +3,8 @@ package consultation
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"net"
 	"regexp"
 	"strings"
 	"time"
@@ -59,6 +61,28 @@ func (s *runState) webSearch(ctx context.Context, args json.RawMessage) (json.Ra
 		s.emit.Status("web_search", "正在查询官方网页 · "+in.Subject, StateRunning)
 	}
 	refs, err := s.web.Search(ctx, in.Subject, in.Region)
+	if a := s.audit; a != nil && a.logger != nil {
+		var network net.Error
+		outcome := "ok"
+		switch {
+		case errors.Is(err, context.Canceled):
+			outcome = "cancelled"
+		case errors.Is(err, context.DeadlineExceeded):
+			outcome = "timeout"
+		case errors.As(err, &network):
+			outcome = "network"
+		case errors.Is(err, officialweb.ErrNoPage):
+			outcome = "no_page"
+		case err != nil:
+			outcome = "provider_error"
+		case len(refs) == 0:
+			outcome = "empty"
+		}
+		a.logger.Info(
+			"consultation web",
+			"run_id", a.runID, "attempt", s.webCalls, "outcome", outcome, "result_count", len(refs),
+		)
+	}
 	if err != nil || len(refs) == 0 {
 		return json.Marshal(map[string]string{"status": "unavailable", "hint": "未获得可核对的官方网页，不能推断费用、电话或办理要求。"})
 	}

@@ -69,7 +69,7 @@ func quantities(text string) map[string]bool {
 	return result
 }
 
-// Check claims within the current issue only. These guards cover known failure
+// Legacy use only, for callers without semantic review. Check claims within the current issue only. These guards cover known failure
 // modes; they do not purport to decide semantic entailment for arbitrary prose.
 func (s *runState) unsupported(item Issue) string {
 	texts := s.citationTexts(item)
@@ -193,7 +193,7 @@ func (s *runState) cleanAnswer(a *submittedAnswer) {
 	})
 	kept := a.Issues[:0]
 	for _, issue := range a.Issues {
-		if s.staleIssue(issue) {
+		if !s.semanticReview && s.staleIssue(issue) {
 			continue
 		}
 		if s.needsLocation() && issue.Status == status.NeedsClarification {
