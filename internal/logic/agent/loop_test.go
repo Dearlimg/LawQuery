@@ -331,3 +331,30 @@ func TestBatchLargerThanToolLimitStillPairsSkippedCalls(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestTerminalSchemaRejectionReportsOnlyRule(t *testing.T) {
+	limits := DefaultLimits()
+	limits.ModelCalls = 1
+	model := modelFunc(func(context.Context, Request) (Response, error) {
+		return toolResponse(call("c", "review_issues", `{"verdict":"sensitive-value"}`)), nil
+	})
+	runner, err := New(model, []Tool{{
+		Definition: Definition{Name: "review_issues", Parameters: json.RawMessage(`{"type":"object","properties":{"verdict":{"enum":["rule"]}}}`)},
+		Terminal:   true, Run: func(context.Context, json.RawMessage) (json.RawMessage, error) {
+			t.Fatal("invalid executed")
+			return nil, nil
+		},
+	}}, limits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rule string
+	r := runner.RunTurn(t.Context(), Turn{Question: Message{Role: RoleUser, Content: "fixture"}}, func(e Event) {
+		if e.Kind == EventTool {
+			rule = e.ValidationRule
+		}
+	}, nil)
+	if r.StopReason != status.TerminalRejected || rule != "/properties/verdict/enum" {
+		t.Fatal(r.StopReason, rule)
+	}
+}

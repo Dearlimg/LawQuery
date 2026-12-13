@@ -2,6 +2,7 @@ package consultation
 
 import (
 	"encoding/json"
+	"regexp"
 	"slices"
 
 	"LawQuery/internal/dao/corpus"
@@ -10,7 +11,16 @@ import (
 
 const mediationLaw = "中华人民共和国劳动争议调解仲裁法"
 
+var generalWageQuestion = regexp.MustCompile(`^(?:我|我们)?(?:公司|单位|老板|用人单位)?(?:拖欠(?:了)?(?:我|我们)?(?:的)?工资|欠薪)[，,。？?\s]*(?:我|我们)?(?:可以|应该|该|能)?(?:怎么办|怎么处理|如何处理|怎么维权|如何维权)[啊呢？?。！!\s]*$`)
+
+func (s *runState) wageOverview() bool {
+	return slices.Equal(s.topics, []string{"labor"}) && generalWageQuestion.MatchString(s.question)
+}
+
 func (s *runState) proceduralHint() string {
+	if s.wageOverview() {
+		return "用户只问欠薪处理途径。优先一次检索劳动争议调解仲裁法有关投诉和仲裁的规定，已有相关 excerpt 后直接提交。分别用一句话说明向谁投诉、什么条件下可申请仲裁，保留不愿调解的选项。不要比较快慢或成本，不展开其他程序、材料、赔偿、时效，不追问地址。"
+	}
 	switch s.focus() {
 	case "费用":
 		return "按途径拆分费用。先答劳动仲裁收费依据，另列监察投诉及法院费用。"

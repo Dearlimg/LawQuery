@@ -150,3 +150,25 @@ func TestThreeSearchesElevenCitationsLastReview(t *testing.T) {
 		t.Fatal(calls, r.Status, visible)
 	}
 }
+
+func TestWageOverviewKeepsActionableAdvice(t *testing.T) {
+	s := runState{topics: []string{"labor"}, question: "公司拖欠工资，我可以怎么处理？"}
+	answer := submittedAnswer{Issues: []Issue{
+		{Status: status.Answered, Text: "可以申请仲裁。"},
+		{Status: status.InsufficientEvidence, Text: "这部分缺少直接支持结论的法条。"},
+		{Status: status.NeedsReview, Text: "这部分未完成原文核对，暂不提供结论。"},
+	}}
+	if !strings.Contains(s.proceduralHint(), "投诉") || !strings.Contains(s.proceduralHint(), "仲裁") {
+		t.Error("missing overview guidance")
+	}
+	s.cleanAnswer(&answer)
+	if len(answer.Issues) != 1 || answer.Issues[0].Status != status.Answered {
+		t.Error(answer)
+	}
+	s.question = "公司拖欠工资，我可以怎么处理？还要哪些材料？"
+	answer.Issues = append(answer.Issues, Issue{Status: status.InsufficientEvidence, Text: s.missing("materials")})
+	s.cleanAnswer(&answer)
+	if len(answer.Issues) != 2 {
+		t.Error("explicit follow-up gap lost")
+	}
+}

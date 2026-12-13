@@ -214,15 +214,17 @@ func (r *Runner) RunTurn(
 			var payload json.RawMessage
 			var code status.Code
 			var terminal bool
+			event := Event{Kind: EventTool, CallID: call.ID, Tool: call.Function.Name}
 			if batchError != "" {
 				payload, code, terminal = toolError(batchError)
 			} else {
 				if r.tools[call.Function.Name].Terminal {
 					terminalAttempts++
 				}
-				payload, code, terminal = r.execute(ctx, call)
+				payload, code, terminal = r.execute(ctx, call, &event)
 			}
-			observe(Event{Kind: EventTool, CallID: call.ID, Tool: call.Function.Name, Code: code, Duration: time.Since(started)})
+			event.Code, event.Duration = code, time.Since(started)
+			observe(event)
 			if ctx.Err() != nil {
 				result.StopReason = contextStop(ctx)
 				return result
@@ -231,7 +233,7 @@ func (r *Runner) RunTurn(
 				result.StopReason, result.Answer = status.Completed, payload
 				return result
 			}
-			if terminalAttempts >= maxTerminalAttempts {
+			if terminalAttempts >= maxTerminalAttempts || (lastModelCall && r.tools[call.Function.Name].Terminal) {
 				result.StopReason = status.TerminalRejected
 				return result
 			}
@@ -336,22 +338,33 @@ func (r *Runner) batchError(calls []Call) status.Code {
 	return ""
 }
 
-func (r *Runner) execute(ctx context.Context, call Call) (json.RawMessage, status.Code, bool) {
+func (r *Runner) execute(ctx context.Context, call Call, event *Event) (json.RawMessage, status.Code, bool) {
 	tool, ok := r.tools[call.Function.Name]
 	if !ok {
 		return toolError(status.UnknownTool)
 	}
 	args := call.Function.Arguments
 	if len(args) > MaxToolPayload {
+		event.ValidationRule = "payload_size"
 		return toolError(status.InvalidArguments)
 	}
 	decoder := json.NewDecoder(strings.NewReader(args))
 	decoder.UseNumber()
 	var object map[string]any
-	if err := decoder.Decode(&object); err != nil || object == nil {
+	if decoder.Decode(&object) != nil || object == nil || decoder.Decode(new(any)) != io.EOF {
+		event.ValidationRule = "json_object"
 		return toolError(status.InvalidArguments)
 	}
-	if decoder.Decode(new(any)) != io.EOF || tool.schema.Validate(object) != nil {
+	if err := tool.schema.Validate(object); err != nil {
+		// Only the trusted schema location and keyword, never instance data.
+		var v *jsonschema.ValidationError
+		if errors.As(err, &v) {
+			for len(v.Causes) > 0 {
+				v = v.Causes[0]
+			}
+			_, path, _ := strings.Cut(v.SchemaURL, "#")
+			event.ValidationRule = path + "/" + strings.Join(v.ErrorKind.KeywordPath(), "/")
+		}
 		return toolError(status.InvalidArguments)
 	}
 	result, err := tool.Run(ctx, json.RawMessage(args))

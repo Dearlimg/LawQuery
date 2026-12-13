@@ -116,10 +116,11 @@ type Result struct {
 }
 
 type Event struct {
-	Kind     string
-	CallID   string
-	Tool     string
-	Code     status.Code
-	Duration time.Duration
-	Tokens   int
+	ValidationRule string
+	Kind           string
+	CallID         string
+	Tool           string
+	Code           status.Code
+	Duration       time.Duration
+	Tokens         int
 }

@@ -188,6 +188,9 @@ func claimGap(claim string, texts []string) string {
 
 func (s *runState) cleanAnswer(a *submittedAnswer) {
 	seen := map[string]bool{}
+	overviewAnswered := s.wageOverview() && slices.ContainsFunc(a.Issues, func(i Issue) bool {
+		return i.Status == status.Answered
+	})
 	kept := a.Issues[:0]
 	for _, issue := range a.Issues {
 		if s.staleIssue(issue) {
@@ -197,6 +200,10 @@ func (s *runState) cleanAnswer(a *submittedAnswer) {
 			continue
 		}
 		if issue.Status == status.InsufficientEvidence || issue.Status == status.NeedsReview {
+			if overviewAnswered && (issue.Text == unsupportedNotice ||
+				issue.Text == uncheckedNotice || issue.Text == s.missing("law")) {
+				continue
+			}
 			key := string(issue.Status) + "/" + issue.Topic + "/" + issue.Text
 			if seen[key] {
 				continue

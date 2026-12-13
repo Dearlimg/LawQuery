@@ -469,6 +469,6 @@ func (s *Service) observe(runID, phase string) func(agent.Event) {
 			tool = ""
 		}
 		s.logger.Info("consultation agent", "run_id", runID, "phase", phase, "stage", event.Kind, "tool", tool, "code", event.Code,
-			"duration_ms", event.Duration.Milliseconds(), "tokens", event.Tokens)
+			"duration_ms", event.Duration.Milliseconds(), "tokens", event.Tokens, "validation_rule", event.ValidationRule)
 	}
 }

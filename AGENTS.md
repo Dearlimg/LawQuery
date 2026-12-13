@@ -19,6 +19,8 @@ LawQuery 是面向中国大陆通用法律检索与咨询的毕业设计。Go/Gi
 
 ## Bad case
 
+- 2026-12-13：16:32 欠薪咨询的 Loki、容器日志和 MySQL 用量记录显示，草稿已提交，复核工具参数错误被记为 model_budget，实际 6 次调用共 22,841 token。原日志无参数明细。新增 validation_rule 仅记录校验规则，明确复核引文须连续短摘。集群隔离 Pod 用原预算、快照 3 和 deepseek-flash 运行 TestLiveWageOverview（live 标签，LAWQUERY_WAGE_PROBE=1），末轮 3/3 均有投诉和仲裁及第 9、5 条引用，耗时 5.28–6.10 秒。仅此合成问法，未覆盖全部问题。
+
 - 2026-12-13：欠薪概述三次检索、四段草稿、11 条参考资料，复核失败直接返回处理上限。复核按引文输出量分批，单次复核格式错误与总预算耗尽分开处理，剩余预算可用于简答复核。回归见 TestReviewElevenSourcesInBatches、TestWageRecoveryAtBudgetBoundary、TestThreeSearchesElevenCitationsLastReview。模拟回放通过，线上具体停止原因和真模型效果待核实。
 
 - 2026-12-13：公司拖欠工资，我可以怎么处理？ → 回答呢？混合结论被整段否决，连续提交失败时只剩候选。追问回到最近实质问题。单主题无可用结论时，在剩余预算内用本轮已读法条尝试一次简答并独立复核，欠薪概述优先按已读第 9、5 条分别拟答。回归见 TestWageRecovery、TestConciseRecoveryWithReadEvidenceOnly。真模型成功率与延迟待验。
