@@ -303,15 +303,13 @@ func (s *Service) run(ctx context.Context, input Input, history []Turn, progress
 	if run.StopReason != status.UserCancelled {
 		result.WebReferences = state.links
 	}
-	budgetStop := run.StopReason == status.ModelBudget || run.StopReason == status.TokenBudget ||
-		run.StopReason == status.ToolBudget
 	var answer submittedAnswer
 	switch {
 	case run.StopReason == status.Completed:
 		if err := json.Unmarshal(run.Answer, &answer); err != nil || len(answer.Issues) == 0 {
 			return issue(result, status.ServiceUnavailable, "咨询服务暂不可用。"), status.InternalError
 		}
-	case len(state.partial) > 0 && (budgetStop || run.StopReason == status.TerminalRejected):
+	case len(state.partial) > 0 && (budgetStop(run.StopReason) || run.StopReason == status.TerminalRejected):
 		answer.Issues = state.partial
 	}
 	var reviewed []reviewClaim
@@ -320,6 +318,15 @@ func (s *Service) run(ctx context.Context, input Input, history []Turn, progress
 			emit.Status("checking", "正在逐项核对适用条件和例外", StateRunning)
 		}
 		data := state.reviewData(matter, answer.Issues)
+		// When the draft needs several review batches but only one can run,
+		// spend it on the core remedies rather than an arbitrary subset.
+		if min(s.limits.ModelCalls-run.ModelCalls, s.limits.ToolCalls-run.ToolCalls) == 1 &&
+			len(data.Statutes)*reviewTokensPerCitation > s.limits.MaxOutput {
+			if core := state.wageProposals(); len(core) > 0 {
+				answer.Issues = core
+				data = state.reviewData(matter, core)
+			}
+		}
 		checked, audit := s.review(ctx, data, run, s.observe(result.RunID, "review"))
 		tokens += audit.Tokens
 		run.ModelCalls += audit.ModelCalls
@@ -331,14 +338,15 @@ func (s *Service) run(ctx context.Context, input Input, history []Turn, progress
 		if audit.StopReason != status.Completed {
 			result.StopReason = audit.StopReason
 			result.Citations = state.cited(answer.Issues)
-			return issue(result, status.RetrievalOnly, incompleteMessage(audit.StopReason)), status.OK
+			// Keep only references until an independently checked answer exists.
+			answer.Issues = nil
+		} else {
+			reviewed = data.Claims
+			data.apply(answer.Issues, checked)
+			state.cleanAnswer(&answer)
 		}
-		reviewed = data.Claims
-		data.apply(answer.Issues, checked)
-		state.cleanAnswer(&answer)
 	}
-	if s.reviewEnabled && (run.StopReason == status.TerminalRejected || run.StopReason == status.Completed) &&
-		(len(answer.Issues) == 0 || overallStatus(answer.Issues) == status.InsufficientEvidence) {
+	if s.reviewEnabled && canRecover(result.StopReason, answer.Issues) {
 		repaired, cost := s.recoverAnswer(ctx, state, matter, run, result.RunID, reviewed)
 		tokens += cost
 		if ctx.Err() != nil {
@@ -349,6 +357,9 @@ func (s *Service) run(ctx context.Context, input Input, history []Turn, progress
 			state.cleanAnswer(&answer)
 			result.StopReason = status.Completed
 		}
+	}
+	if len(answer.Issues) == 0 && len(result.Citations) > 0 {
+		return issue(result, status.RetrievalOnly, incompleteMessage(result.StopReason)), status.OK
 	}
 	if len(answer.Issues) > 0 {
 		result.Issues, result.Citations = answer.Issues, state.cited(answer.Issues)
@@ -385,6 +396,8 @@ func (s *Service) run(ctx context.Context, input Input, history []Turn, progress
 
 func incompleteMessage(reason status.Code) string {
 	switch reason {
+	case status.InvalidModelOutput:
+		return "已找到资料，但未能核对答复与原文。请重试。"
 	case status.Timeout:
 		return "已找到资料，但核对超时。请重试。"
 	case status.TokenBudget, status.ModelBudget, status.ToolBudget:

@@ -19,6 +19,8 @@ LawQuery 是面向中国大陆通用法律检索与咨询的毕业设计。Go/Gi
 
 ## Bad case
 
+- 2026-12-13：欠薪概述三次检索、四段草稿、11 条参考资料，复核失败直接返回处理上限。复核按引文输出量分批，单次复核格式错误与总预算耗尽分开处理，剩余预算可用于简答复核。回归见 TestReviewElevenSourcesInBatches、TestWageRecoveryAtBudgetBoundary、TestThreeSearchesElevenCitationsLastReview。模拟回放通过，线上具体停止原因和真模型效果待核实。
+
 - 2026-12-13：公司拖欠工资，我可以怎么处理？ → 回答呢？混合结论被整段否决，连续提交失败时只剩候选。追问回到最近实质问题。单主题无可用结论时，在剩余预算内用本轮已读法条尝试一次简答并独立复核，欠薪概述优先按已读第 9、5 条分别拟答。回归见 TestWageRecovery、TestConciseRecoveryWithReadEvidenceOnly。真模型成功率与延迟待验。
 
 - 2026-12-13：欠薪咨询连续检索三次后读原文，开启逐段复核的旧配置在第 4 次模型调用返回 `model_budget`。超大批量读取也会触发 `token_budget`，漏核多段会出现重复提示。单轮应为提交和复核留出预算，压缩旧结果，跳过的原文不得引用，漏核或引文无效的段落最多补核一次。合成流式回放见 TestWageChainedToolsWithReview、TestOversizedParallelReadsRetainDeliverableEvidence、TestReviewRepairsOnlyUnverifiedChecks、TestRepeatedUnverifiedNotice。线上截图未提供具体停止码，真模型效果和耗时待验。

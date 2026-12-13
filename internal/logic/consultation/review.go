@@ -186,12 +186,20 @@ func (in reviewInput) apply(issues []Issue, result judgments) {
 	}
 }
 
+// Allow room for the verdict, echoed IDs, verbatim quotes and factual anchors.
+// This is a packing target, not a reason to truncate an individual claim.
+const reviewTokensPerCitation = 256
+
 // Pack complete claims with their own statutes. A single oversized claim
 // must not block the remaining independent claims.
 func (in reviewInput) fit(limits agent.Limits, tool agent.Definition) (agent.Turn, []reviewClaim) {
 	turn := agent.Turn{System: []agent.Message{{Role: agent.RoleSystem, Content: reviewPrompt}}}
 	var sent []reviewClaim
+	quotes := 0
 	for _, claim := range in.Claims {
+		if len(sent) > 0 && (quotes+len(claim.IDs))*reviewTokensPerCitation > limits.MaxOutput {
+			continue
+		}
 		batch := in
 		batch.Claims = append(sent, claim)
 		batch.Statutes = make(map[string]candidate)
@@ -210,6 +218,7 @@ func (in reviewInput) fit(limits agent.Limits, tool agent.Definition) (agent.Tur
 		}
 		turn.Question = msg
 		sent = batch.Claims
+		quotes += len(claim.IDs)
 	}
 	return turn, sent
 }
@@ -275,6 +284,11 @@ func (s *Service) review(
 			break
 		}
 		run := runner.RunTurn(ctx, turn, observe, nil)
+		// A single-call runner cannot loop after a malformed tool call. Its
+		// local limit says nothing about the consultation's remaining budget.
+		if run.StopReason == status.ModelBudget && run.ToolCalls > 0 {
+			run.StopReason = status.InvalidModelOutput
+		}
 		total.ModelCalls += run.ModelCalls
 		total.ToolCalls += run.ToolCalls
 		total.Tokens += run.Tokens
@@ -289,7 +303,13 @@ func (s *Service) review(
 			break
 		}
 		total.StopReason = status.Completed
-		input.Claims = input.collect(sent, batch, &checked)
+		retry := input.collect(sent, batch, &checked)
+		// Give unsent claims priority over malformed checks. Never reuse a
+		// verdict from a batch that did not contain the corresponding claim.
+		pending := slices.DeleteFunc(slices.Clone(input.Claims), func(c reviewClaim) bool {
+			return slices.ContainsFunc(sent, func(sc reviewClaim) bool { return sc.Index == c.Index })
+		})
+		input.Claims = append(pending, retry...)
 	}
 	return checked, total
 }

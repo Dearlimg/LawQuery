@@ -11,6 +11,19 @@ import (
 	"LawQuery/internal/status"
 )
 
+func budgetStop(reason status.Code) bool {
+	return reason == status.ModelBudget || reason == status.TokenBudget || reason == status.ToolBudget
+}
+
+func canRecover(reason status.Code, issues []Issue) bool {
+	if !budgetStop(reason) && reason != status.TerminalRejected && reason != status.Completed && reason != status.InvalidModelOutput {
+		return false
+	}
+	return !slices.ContainsFunc(issues, func(i Issue) bool {
+		return i.Status != status.InsufficientEvidence && i.Status != status.NeedsReview
+	})
+}
+
 // These are proposals for independent review, never pre-approved answers.
 func (s *runState) wageProposals() []Issue {
 	var issues []Issue

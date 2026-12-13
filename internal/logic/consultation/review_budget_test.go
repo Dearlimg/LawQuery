@@ -1,0 +1,152 @@
+package consultation
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"LawQuery/internal/dao/corpus"
+	"LawQuery/internal/logic/agent"
+	"LawQuery/internal/status"
+)
+
+func TestReviewElevenSourcesInBatches(t *testing.T) {
+	in := reviewInput{Question: "公司拖欠工资，我可以怎么处理？", Statutes: map[string]candidate{}}
+	for i, ids := range []string{"abcde", "fgh", "ij", "k"} {
+		c := reviewClaim{Index: i, Text: "合成结论"}
+		for _, r := range ids {
+			id := string(r)
+			in.Statutes[id] = candidate{ID: id, Excerpt: "合成原文。"}
+			c.IDs = append(c.IDs, id)
+		}
+		in.Claims = append(in.Claims, c)
+	}
+	model := modelFunc(func(_ context.Context, req agent.Request) (agent.Response, error) {
+		var batch reviewInput
+		if err := json.Unmarshal([]byte(req.Messages[1].Content), &batch); err != nil {
+			t.Fatal(err)
+		}
+		if len(batch.Statutes) > 6 {
+			t.Fatal("oversized review", len(batch.Statutes))
+		}
+		var result judgments
+		for _, c := range batch.Claims {
+			j := judgment{Index: c.Index, Verdict: "rule", Facts: []string{}}
+			for _, id := range c.IDs {
+				j.Quotes = append(j.Quotes, passageQuote{ID: id, Quote: "合成原文"})
+			}
+			result.Checks = append(result.Checks, j)
+		}
+		raw, _ := json.Marshal(result)
+		return invoke("review", "review_issues", string(raw)), nil
+	})
+	checked, usage := New(model, nil, agent.DefaultLimits(), nil).review(t.Context(), in, agent.Result{}, nil)
+	if len(checked.Checks) != 4 || usage.ModelCalls != 2 || usage.ToolCalls != 2 || usage.Tokens != 128 {
+		t.Fatal(checked, usage)
+	}
+}
+
+func TestWageRecoveryAtBudgetBoundary(t *testing.T) {
+	for _, mode := range []string{"format", "oversized", "draftLimit"} {
+		t.Run(mode, func(t *testing.T) {
+			source := &corpusFixture{found: []corpus.Citation{
+				{ID: "a", Title: mediationLaw, Article: "9", Topic: "labor", DocumentType: corpus.DocumentStatute, Excerpt: "用人单位违反国家规定，拖欠或者未足额支付劳动报酬，劳动者可以向劳动行政部门投诉，劳动行政部门应当依法处理。"},
+				{ID: "b", Title: "合成法规", Article: "1", Topic: "labor", DocumentType: corpus.DocumentStatute, Excerpt: strings.Repeat("附加条件", 950)},
+			}}
+			limits := agent.DefaultLimits()
+			if mode == "draftLimit" {
+				limits.ModelCalls = 3
+			}
+			calls := 0
+			model := modelFunc(func(_ context.Context, req agent.Request) (agent.Response, error) {
+				calls++
+				switch calls {
+				case 1:
+					return invoke("s", searchStatutes, `{"query":"欠薪"}`), nil
+				case 2:
+					return invoke("g", getEvidence, `{"id":"b"}`), nil
+				case 3:
+					if mode != "draftLimit" {
+						resp := invoke("answer", submitAnswer, `{"issues":[{"status":"answered","text":"可以向劳动行政部门投诉并获得额外补偿。","citation_ids":["a","b"]}]}`)
+						if mode == "oversized" {
+							resp.TotalTokens = limits.Tokens - 12000 - 128
+						}
+						return resp, nil
+					}
+				case 4:
+					if mode == "format" {
+						return invoke("bad", "review_issues", `{"checks":[]}`), nil
+					}
+				}
+				if req.Tools[0].Name != "review_issues" || strings.Contains(req.Messages[1].Content, "额外补偿") {
+					t.Fatal("expected isolated short review")
+				}
+				return invoke("ok", "review_issues", `{"checks":[{"index":0,"verdict":"rule","quotes":[{"id":"a","quote":"劳动者可以向劳动行政部门投诉"}],"facts":[]}]}`), nil
+			})
+			r, code := New(model, source, limits, nil).WithApplicabilityReview().Run(t.Context(), Input{Message: "公司拖欠工资，我可以怎么处理？"}, nil)
+			if code != status.OK || r.Status != status.Answered || r.StopReason != status.Completed || len(r.Citations) != 1 || r.Citations[0].ID != "a" || calls > limits.ModelCalls {
+				t.Fatal(calls, r.Status, r.StopReason)
+			}
+		})
+	}
+}
+
+func TestThreeSearchesElevenCitationsLastReview(t *testing.T) {
+	source := &corpusFixture{}
+	limits := agent.DefaultLimits()
+	limits.ModelCalls = 7
+	calls := 0
+	model := streamModelFunc(func(_ context.Context, req agent.Request, emit func(agent.Chunk)) (agent.Response, error) {
+		calls++
+		switch calls {
+		case 1:
+			source.found = []corpus.Citation{
+				{ID: "a", Title: mediationLaw, Article: "9", Topic: "labor", DocumentType: corpus.DocumentStatute, Excerpt: "用人单位违反国家规定，拖欠或者未足额支付劳动报酬，劳动者可以向劳动行政部门投诉，劳动行政部门应当依法处理。"},
+				{ID: "m", Title: mediationLaw, Article: "5", Topic: "labor", DocumentType: corpus.DocumentStatute, Excerpt: "不愿调解、调解不成或者达成调解协议后不履行的，可以向劳动争议仲裁委员会申请仲裁；"},
+			}
+			return invoke("s1", searchStatutes, `{"query":"拖欠工资"}`), nil
+		case 2, 3:
+			source.found = nil
+			ids := []string{"bcdef", "ghijk"}[calls-2]
+			for _, id := range ids {
+				source.found = append(source.found, corpus.Citation{ID: string(id), Title: "附加资料", Topic: "labor", DocumentType: corpus.DocumentStatute, Excerpt: "合成条文。"})
+			}
+			return invoke(ids, searchStatutes, `{"query":"劳动争议`+ids+`"}`), nil
+		case 4:
+			return invoke("g1", getEvidence, `{"ids":["b","c","d","e","f"]}`), nil
+		case 5:
+			return invoke("g2", getEvidence, `{"ids":["g","h","i","j","k"]}`), nil
+		case 6:
+			resp := invoke("submit", submitAnswer, `{"issues":[
+ {"status":"answered","text":"向劳动行政部门投诉最快。","citation_ids":["a","b","c","d","e"]},
+ {"status":"answered","text":"仲裁的申请材料如下。","citation_ids":["f","g","h"]},
+ {"status":"answered","text":"向法院申请。","citation_ids":["i","j"]},
+ {"status":"answered","text":"申请先予执行。","citation_ids":["k"]}]}`)
+			call := resp.Message.ToolCalls[0]
+			emit(agent.Chunk{ToolCallIndex: 0, ToolCallID: call.ID, ToolName: call.Function.Name, ArgumentsDelta: call.Function.Arguments})
+			return resp, nil
+		case 7:
+			var in reviewInput
+			if err := json.Unmarshal([]byte(req.Messages[1].Content), &in); err != nil || len(in.Statutes) != 2 || in.Statutes["m"].Article != "5" || in.Statutes["a"].Article != "9" {
+				t.Fatal("last call not reserved for core advice", in.Claims)
+			}
+			return invoke("audit", "review_issues", `{"checks":[{"index":0,"verdict":"rule","quotes":[{"id":"a","quote":"劳动者可以向劳动行政部门投诉"}],"facts":[]},{"index":1,"verdict":"rule","quotes":[{"id":"m","quote":"可以向劳动争议仲裁委员会申请仲裁"}],"facts":[]}]}`), nil
+		}
+		t.Fatal(calls)
+		return agent.Response{}, nil
+	})
+	var visible string
+	stream := NewEmitter("last", func(_ int64, p Part) {
+		switch p.Type {
+		case PartTextReset:
+			visible = ""
+		case PartTextDelta:
+			visible += p.Delta
+		}
+	})
+	r, code := New(model, source, limits, nil).WithApplicabilityReview().RunWithEvents(t.Context(), Input{Message: "公司拖欠工资，我可以怎么处理？"}, nil, stream)
+	if code != status.OK || r.Status != status.Answered || len(r.Citations) != 2 || source.searches != 3 || !strings.Contains(visible, "投诉") || !strings.Contains(visible, "仲裁") || strings.Contains(visible, "最快") {
+		t.Fatal(calls, r.Status, visible)
+	}
+}
