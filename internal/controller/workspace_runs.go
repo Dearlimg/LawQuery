@@ -156,7 +156,7 @@ func (h *workspaceHTTP) execute(
 
 	history := admission.View.Turns
 	if input.Mode == consultation.RouteAgent {
-		prepared.Facts = olderFacts(admission.View.Facts, history)
+		history = consultation.RestoreHistory(admission.View.Facts, history)
 		if who.UserID != 0 {
 			convID, _ := strconv.ParseInt(admission.Run.ConversationID, 10, 64)
 			memoryFacts, err := h.memories.loadContext(ctx, who.UserID, convID)
@@ -188,20 +188,6 @@ func (h *workspaceHTTP) execute(
 	}
 	result, code := h.service.Run(ctx, input, history)
 	return workspace.Outcome{Code: code, Result: result}
-}
-
-func olderFacts(facts []consultation.Fact, recent []consultation.Turn) []consultation.Fact {
-	latest := make(map[string]bool, len(recent))
-	for _, turn := range recent {
-		latest[turn.MessageID] = true
-	}
-	older := make([]consultation.Fact, 0, len(facts))
-	for _, fact := range facts {
-		if !latest[fact.MessageID] {
-			older = append(older, fact)
-		}
-	}
-	return older
 }
 
 func watchRun(ctx context.Context, running func(context.Context) (bool, error), stop context.CancelFunc) {

@@ -14,7 +14,7 @@ import (
 const (
 	recentTurns        = 6
 	maxEventRunes      = 180
-	maxEvents          = 5
+	maxEvents          = 10
 	maxRolesPerReport  = 4
 	shortFollowupRunes = 32
 )
@@ -149,22 +149,7 @@ func buildMatter(question string, prior []Turn) matterState {
 	if correction.MatchString(question) {
 		m.Pending = ""
 	}
-	if len(m.Events) > maxEvents {
-		// Retain the origin and latest correction even after many short follow-ups.
-		tail := len(m.Events) - maxEvents + 1
-		keep := []matterEvent{m.Events[0]}
-		for i := len(m.Events) - 1; i > 0; i-- {
-			if !m.Events[i].Correction {
-				continue
-			}
-			if i < tail {
-				keep = append(keep, m.Events[i])
-				tail++
-			}
-			break
-		}
-		m.Events = append(keep, m.Events[tail:]...)
-	}
+	m.Events = compactReports(m.Events, maxEvents, question, func(e matterEvent) string { return e.Text })
 	return m
 }
 

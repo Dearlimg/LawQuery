@@ -18,8 +18,6 @@ import (
 
 const (
 	VisibleTurns   = 12
-	maxFacts       = 12
-	maxFactRunes   = 220
 	maxTitleRunes  = 60
 	terminalKeyTTL = 24 * time.Hour
 	recoveryGrace  = 5 * time.Second
@@ -115,17 +113,6 @@ func trimRunes(text string, size int) string {
 		return text
 	}
 	return string([]rune(text)[:size-1]) + "…"
-}
-
-func appendFact(facts []consultation.Fact, turn consultation.Turn) []consultation.Fact {
-	if turn.Result.Route != consultation.RouteAgent || turn.MessageID == "" {
-		return facts
-	}
-	facts = append(facts, consultation.Fact{MessageID: turn.MessageID, Text: trimRunes(turn.Message, maxFactRunes)})
-	if len(facts) > maxFacts {
-		facts = facts[len(facts)-maxFacts:]
-	}
-	return facts
 }
 
 func storeError(err error) error {

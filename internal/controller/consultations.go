@@ -177,7 +177,9 @@ func (h *conversations) current(c *gin.Context) {
 		return
 	}
 	value.Seen = now
-	view := conversationView{ID: id, Turns: append([]consultation.Turn{}, value.Turns...)}
+	// Sessions are bounded by maxSessionRuns. Only trim the public view.
+	recent := value.Turns[max(0, len(value.Turns)-maxVisibleTurns):]
+	view := conversationView{ID: id, Turns: append([]consultation.Turn{}, recent...)}
 	h.Unlock()
 
 	h.cookie(c, id)
@@ -320,9 +322,6 @@ func (h *conversations) submit(c *gin.Context) {
 			value.Seen = time.Now()
 			if h.sessions[id] == value {
 				value.Turns = append(value.Turns, consultation.Turn{Message: input.Display(), Result: out.result})
-				if len(value.Turns) > maxVisibleTurns {
-					value.Turns = append([]consultation.Turn{}, value.Turns[len(value.Turns)-maxVisibleTurns:]...)
-				}
 			}
 			return out
 		}
@@ -351,9 +350,6 @@ func (h *conversations) submit(c *gin.Context) {
 	value.Seen = time.Now()
 	if h.sessions[id] == value {
 		value.Turns = append(value.Turns, consultation.Turn{Message: input.Display(), Result: result})
-		if len(value.Turns) > maxVisibleTurns {
-			value.Turns = append([]consultation.Turn{}, value.Turns[len(value.Turns)-maxVisibleTurns:]...)
-		}
 	}
 	h.Unlock()
 	if stream {

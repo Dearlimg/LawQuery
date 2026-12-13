@@ -196,8 +196,8 @@ func (s *runState) cleanAnswer(a *submittedAnswer) {
 		if s.needsLocation() && issue.Status == status.NeedsClarification {
 			continue
 		}
-		if issue.Status == status.InsufficientEvidence {
-			key := issue.Topic + issue.Text
+		if issue.Status == status.InsufficientEvidence || issue.Status == status.NeedsReview {
+			key := string(issue.Status) + "/" + issue.Topic + "/" + issue.Text
 			if seen[key] {
 				continue
 			}

@@ -186,19 +186,19 @@ func (in reviewInput) apply(issues []Issue, result judgments) {
 	}
 }
 
-// Fit whole claims in priority order. Never shorten statutory text to fit a
-// request: omitted claims get no passing judgment, even if their IDs overlap.
-func (in reviewInput) fit(limits agent.Limits, tool agent.Definition) (agent.Turn, int) {
+// Pack complete claims with their own statutes. A single oversized claim
+// must not block the remaining independent claims.
+func (in reviewInput) fit(limits agent.Limits, tool agent.Definition) (agent.Turn, []reviewClaim) {
 	turn := agent.Turn{System: []agent.Message{{Role: agent.RoleSystem, Content: reviewPrompt}}}
-	docs := make(map[string]candidate)
-	batch := in
-	batch.Statutes = docs
-	batch.Claims = []reviewClaim{}
-	sent := 0
+	var sent []reviewClaim
 	for _, claim := range in.Claims {
-		batch.Claims = append(batch.Claims, claim)
-		for _, id := range claim.IDs {
-			docs[id] = in.Statutes[id]
+		batch := in
+		batch.Claims = append(sent, claim)
+		batch.Statutes = make(map[string]candidate)
+		for _, c := range batch.Claims {
+			for _, id := range c.IDs {
+				batch.Statutes[id] = in.Statutes[id]
+			}
 		}
 		raw, _ := json.Marshal(batch)
 		msg := agent.Message{Role: agent.RoleUser, Content: string(raw)}
@@ -206,12 +206,34 @@ func (in reviewInput) fit(limits agent.Limits, tool agent.Definition) (agent.Tur
 			Messages: []agent.Message{turn.System[0], msg}, Tools: []agent.Definition{tool}, MaxOutput: limits.MaxOutput,
 		})
 		if cost > limits.Tokens {
-			break
+			continue
 		}
 		turn.Question = msg
-		sent++
+		sent = batch.Claims
 	}
 	return turn, sent
+}
+
+// Only an omitted or malformed check can be repaired. A substantive rejection
+// is final. Never accept a verdict for an index absent from this exact batch.
+func (in reviewInput) collect(sent []reviewClaim, batch judgments, checked *judgments) []reviewClaim {
+	var retry []reviewClaim
+	for _, claim := range sent {
+		var j judgment
+		count := 0
+		for _, check := range batch.Checks {
+			if check.Index == claim.Index {
+				j = check
+				count++
+			}
+		}
+		if count != 1 || ((j.Verdict == "rule" || j.Verdict == "applied") && !in.supported(claim, j)) {
+			retry = append(retry, claim)
+			continue
+		}
+		checked.Checks = append(checked.Checks, j)
+	}
+	return retry
 }
 
 func (s *Service) review(
@@ -221,34 +243,53 @@ func (s *Service) review(
 	observe func(agent.Event),
 ) (judgments, agent.Result) {
 	var checked judgments
-	limits := s.limits
-	if draft.ModelCalls >= limits.ModelCalls {
-		return checked, agent.Result{StopReason: status.ModelBudget}
-	}
-	if draft.ToolCalls >= limits.ToolCalls {
-		return checked, agent.Result{StopReason: status.ToolBudget}
-	}
-	limits.ModelCalls, limits.ToolCalls = 1, 1
-	limits.Tokens -= draft.Tokens
-	if limits.Tokens <= limits.MaxOutput {
-		return checked, agent.Result{StopReason: status.TokenBudget}
-	}
+	var total agent.Result
 	tool := reviewTool()
-	runner, err := agent.New(s.model, []agent.Tool{tool}, limits)
-	if err != nil {
-		return checked, agent.Result{StopReason: status.InvalidModelOutput}
+	const maxReviewPasses = 2
+	for pass := 0; pass < maxReviewPasses && len(input.Claims) > 0; pass++ {
+		limits := s.limits
+		if draft.ModelCalls+total.ModelCalls >= limits.ModelCalls {
+			if pass == 0 {
+				total.StopReason = status.ModelBudget
+			}
+			break
+		}
+		if draft.ToolCalls+total.ToolCalls >= limits.ToolCalls {
+			if pass == 0 {
+				total.StopReason = status.ToolBudget
+			}
+			break
+		}
+		limits.ModelCalls, limits.ToolCalls = 1, 1
+		limits.Tokens -= draft.Tokens + total.Tokens
+		turn, sent := input.fit(limits, tool.Definition)
+		if len(sent) == 0 {
+			if pass == 0 {
+				total.StopReason = status.TokenBudget
+			}
+			break
+		}
+		runner, err := agent.New(s.model, []agent.Tool{tool}, limits)
+		if err != nil {
+			total.StopReason = status.InvalidModelOutput
+			break
+		}
+		run := runner.RunTurn(ctx, turn, observe, nil)
+		total.ModelCalls += run.ModelCalls
+		total.ToolCalls += run.ToolCalls
+		total.Tokens += run.Tokens
+		var batch judgments
+		if run.StopReason == status.Completed && json.Unmarshal(run.Answer, &batch) != nil {
+			run.StopReason = status.InvalidModelOutput
+		}
+		if run.StopReason != status.Completed {
+			if len(checked.Checks) == 0 {
+				total.StopReason = run.StopReason
+			}
+			break
+		}
+		total.StopReason = status.Completed
+		input.Claims = input.collect(sent, batch, &checked)
 	}
-	turn, sent := input.fit(limits, tool.Definition)
-	if turn.Question.Content == "" {
-		return checked, agent.Result{StopReason: status.TokenBudget}
-	}
-	run := runner.RunTurn(ctx, turn, observe, nil)
-	if run.StopReason == status.Completed && json.Unmarshal(run.Answer, &checked) != nil {
-		run.StopReason = status.InvalidModelOutput
-		return judgments{}, run
-	}
-	checked.Checks = slices.DeleteFunc(checked.Checks, func(j judgment) bool {
-		return !slices.ContainsFunc(input.Claims[:sent], func(c reviewClaim) bool { return c.Index == j.Index })
-	})
-	return checked, run
+	return checked, total
 }

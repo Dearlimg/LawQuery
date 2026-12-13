@@ -19,6 +19,7 @@ const (
 	// MaxToolPayload limits encoded arguments and results per tool call.
 	MaxToolPayload      = 16 << 10
 	maxToolCallID       = 256
+	maxBatchCalls       = 64 // bound even skipped calls and error replies
 	maxToolName         = 64
 	maxTerminalAttempts = 2
 
@@ -138,8 +139,8 @@ func (r *Runner) RunTurn(
 
 	history := turn.History
 	exchange := append(slices.Clone(turn.Context), turn.Question)
-	var replayable []int
-	var latestBatchStart int
+	var results toolResults
+	var lastUsage int
 	var terminalAttempts int
 	for result.ModelCalls < r.limits.ModelCalls {
 		if ctx.Err() != nil {
@@ -152,38 +153,9 @@ func (r *Runner) RunTurn(
 			return result
 		}
 		remaining := r.limits.Tokens - result.Tokens
-		definitions := r.definitions
 		lastModelCall := result.ModelCalls+1 == r.limits.ModelCalls
 		finalOnly := len(r.terminals) > 0 && (lastModelCall || remainingTools == 1)
-		if finalOnly {
-			definitions = r.terminals
-		}
-		prepare := func() (Request, int, int) {
-			return buildRequest(
-				turn.System,
-				history,
-				exchange,
-				definitions,
-				r.limits.MaxOutput,
-				remaining,
-			)
-		}
-		request, reservation, kept := prepare()
-		for reservation > remaining && len(replayable) > 0 && replayable[0] < latestBatchStart {
-			index := replayable[0]
-			replayable = replayable[1:]
-			if len(exchange[index].Content) <= len(compactedToolResult) {
-				continue
-			}
-			exchange[index].Content = compactedToolResult
-			request, reservation, kept = prepare()
-		}
-		canFinishEarly := result.ToolCalls > 0 && !finalOnly && len(r.terminals) > 0
-		if reservation > remaining && canFinishEarly {
-			finalOnly = true
-			definitions = r.terminals
-			request, reservation, kept = prepare()
-		}
+		request, reservation, kept, finalOnly := r.prepare(turn.System, history, exchange, &results, remaining, lastUsage, finalOnly)
 		if reservation > remaining {
 			result.StopReason = status.TokenBudget
 			return result
@@ -196,13 +168,14 @@ func (r *Runner) RunTurn(
 			return result
 		}
 
+		lastUsage = response.TotalTokens
 		calls := response.Message.ToolCalls
 		if len(calls) == 0 || (response.FinishReason != "" && response.FinishReason != FinishTools) || !validCalls(calls) {
 			result.StopReason = status.InvalidModelOutput
 			return result
 		}
 		canReserve := len(r.terminals) > 0 && !finalOnly
-		if len(calls) > r.limits.ToolCalls || (!canReserve && len(calls) > remainingTools) {
+		if len(calls) > maxBatchCalls || (!canReserve && len(calls) > remainingTools) {
 			result.StopReason = status.ToolBudget
 			return result
 		}
@@ -220,7 +193,6 @@ func (r *Runner) RunTurn(
 			return result
 		}
 		response.Message.Role = RoleAssistant
-		latestBatchStart = len(exchange)
 		exchange = append(exchange, response.Message)
 		batchError := r.batchError(calls)
 
@@ -263,8 +235,8 @@ func (r *Runner) RunTurn(
 				result.StopReason = status.TerminalRejected
 				return result
 			}
-			if code == status.OK && r.tools[call.Function.Name].Replayable {
-				replayable = append(replayable, len(exchange))
+			if code == status.OK {
+				results.pending = append(results.pending, toolResult{index: len(exchange), tool: r.tools[call.Function.Name].Tool})
 			}
 			exchange = append(exchange, Message{Role: RoleTool, ToolCallID: call.ID, Content: string(payload)})
 		}
@@ -395,9 +367,6 @@ func (r *Runner) execute(ctx context.Context, call Call) (json.RawMessage, statu
 	}
 	if err != nil || len(result) > MaxToolPayload || !json.Valid(result) {
 		return toolError(status.ToolFailed)
-	}
-	if tool.OnSuccess != nil && ctx.Err() == nil {
-		tool.OnSuccess(result)
 	}
 	return result, status.OK, tool.Terminal
 }

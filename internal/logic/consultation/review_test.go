@@ -164,9 +164,9 @@ func TestReviewKeepsCompleteSourcesAndOnlyQuotesRealConditions(t *testing.T) {
 	}
 	limits := agent.DefaultLimits()
 	limits.Tokens = 6000
-	turn, n := input.fit(limits, reviewTool().Definition)
-	if n != 1 || strings.Contains(turn.Question.Content, "长条文") || !strings.Contains(turn.Question.Content, "申请应当已经通知对方。") {
-		t.Fatal(n)
+	turn, sent := input.fit(limits, reviewTool().Definition)
+	if len(sent) != 1 || strings.Contains(turn.Question.Content, "长条文") || !strings.Contains(turn.Question.Content, "申请应当已经通知对方。") {
+		t.Fatal(sent)
 	}
 	items := []Issue{{Status: status.Answered}, {Status: status.Answered}}
 	input.apply(items, judgments{Checks: []judgment{

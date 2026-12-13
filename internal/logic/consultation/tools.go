@@ -82,6 +82,7 @@ func (s *runState) tools() []agent.Tool {
 			Run:        s.search,
 			OnSuccess:  s.markExcerpts,
 			Replayable: true,
+			Compact:    compactSources,
 		},
 		{
 			Definition: agent.Definition{
@@ -92,6 +93,7 @@ func (s *runState) tools() []agent.Tool {
 			},
 			Run:       s.get,
 			OnSuccess: s.markRead,
+			Compact:   compactSources,
 		},
 		{
 			Definition: agent.Definition{
@@ -108,7 +110,7 @@ func (s *runState) tools() []agent.Tool {
 		},
 		{
 			Definition: agent.Definition{
-				Name: submitAnswer, Description: "独立提交对用户最新问题的答复，第一句直接作答。answered 的引用必须来自本轮 get_evidence。",
+				Name: submitAnswer, Description: "独立提交对用户最新问题的答复，第一句直接作答。answered 只引用本轮已完整读取的原文。",
 				Parameters: json.RawMessage(fmt.Sprintf(`{
 					"type":"object","additionalProperties":false,"required":["issues"],
 					"properties":{"issues":{"type":"array","minItems":1,"maxItems":%d,"items":{
@@ -493,4 +495,30 @@ func (s *runState) cited(issues []Issue) []corpus.Citation {
 		}
 	}
 	return found
+}
+
+// Preserve source identities when reclaiming space. A preview never becomes
+// a read just because it was included in the index.
+func compactSources(raw json.RawMessage) string {
+	var docs []candidate
+	if json.Unmarshal(raw, &docs) != nil {
+		var doc candidate
+		if json.Unmarshal(raw, &doc) != nil {
+			return string(raw)
+		}
+		docs = []candidate{doc}
+	}
+	index := struct {
+		Compacted bool              `json:"compacted"`
+		Sources   map[string]string `json:"sources"`
+		Read      []string          `json:"read_ids,omitempty"`
+	}{Compacted: true, Sources: make(map[string]string)}
+	for _, doc := range docs {
+		index.Sources[doc.ID] = doc.Title + " " + doc.Article
+		if doc.Excerpt != "" {
+			index.Read = append(index.Read, doc.ID)
+		}
+	}
+	data, _ := json.Marshal(index)
+	return string(data)
 }

@@ -16,11 +16,11 @@ const (
 	FunctionType  = "function"
 	FinishTools   = "tool_calls"
 
-	defaultTimeout    = 18 * time.Second
-	defaultModelCalls = 5
-	defaultToolCalls  = 8
-	defaultTokens     = 32000
-	defaultMaxOutput  = 1024
+	defaultTimeout    = 45 * time.Second
+	defaultModelCalls = 10
+	defaultToolCalls  = 20
+	defaultTokens     = 64000
+	defaultMaxOutput  = 1536
 )
 
 type Definition struct {
@@ -35,7 +35,9 @@ type Tool struct {
 	Terminal   bool
 	// Replayable results may be compacted after a newer tool batch has been delivered.
 	Replayable bool
-	// OnSuccess observes a result that passed the harness's output checks.
+	// Compact summarizes previously delivered results under context pressure.
+	Compact func(json.RawMessage) string
+	// OnSuccess records a validated payload only when it fits the next request.
 	OnSuccess func(json.RawMessage)
 }
 

@@ -270,3 +270,64 @@ func TestStreamFallbackReservesAnotherTokenBudget(t *testing.T) {
 		t.Fatalf("fallback exceeded token budget: %+v, complete=%d", got, model.completes)
 	}
 }
+
+func TestFinishBeforeNextToolWouldConsumeSubmissionBudget(t *testing.T) {
+	calls := 0
+	model := modelFunc(func(_ context.Context, req Request) (Response, error) {
+		calls++
+		if calls == 1 {
+			r := toolResponse(call("read", "read", "{}"))
+			r.TotalTokens = 400
+			return r, nil
+		}
+		if len(req.Tools) != 1 || req.Tools[0].Name != "submit" {
+			t.Fatalf("offered another read without room to submit (cost %d)", EstimateRequest(req))
+		}
+		resp := toolResponse(call("done", "submit", "{}"))
+		resp.TotalTokens = 300
+		return resp, nil
+	})
+	run := func(context.Context, json.RawMessage) (json.RawMessage, error) {
+		return json.RawMessage(`{"text":"fixture"}`), nil
+	}
+	schema := json.RawMessage(`{"type":"object"}`)
+	runner, err := New(model, []Tool{
+		{Definition: Definition{Name: "read", Parameters: schema}, Run: run},
+		{Definition: Definition{Name: "submit", Parameters: schema}, Run: run, Terminal: true},
+	}, Limits{Timeout: time.Second, ModelCalls: 6, ToolCalls: 8, Tokens: 1100, MaxOutput: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := runner.Run(t.Context(), Message{Role: RoleUser, Content: "question"}, nil, nil)
+	if got.StopReason != status.Completed || got.Tokens != 700 {
+		t.Fatal(got)
+	}
+}
+
+func TestBatchLargerThanToolLimitStillPairsSkippedCalls(t *testing.T) {
+	calls := 0
+	model := modelFunc(func(_ context.Context, req Request) (Response, error) {
+		calls++
+		if calls == 1 {
+			return toolResponse(call("one", "read", "{}"), call("two", "read", "{}"), call("three", "read", "{}")), nil
+		}
+		messages := req.Messages
+		if len(messages) != 5 || messages[3].ToolCallID != "two" || messages[4].ToolCallID != "three" || messages[3].Content != `{"error":"tool_budget"}` || messages[4].Content != messages[3].Content {
+			t.Fatal(messages)
+		}
+		return toolResponse(call("done", "submit", "{}")), nil
+	})
+	run := func(context.Context, json.RawMessage) (json.RawMessage, error) { return json.RawMessage("{}"), nil }
+	schema := json.RawMessage(`{"type":"object"}`)
+	runner, err := New(model, []Tool{
+		{Definition: Definition{Name: "read", Parameters: schema}, Run: run},
+		{Definition: Definition{Name: "submit", Parameters: schema}, Run: run, Terminal: true},
+	}, Limits{Timeout: time.Second, ModelCalls: 6, ToolCalls: 2, Tokens: 4000, MaxOutput: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := runner.Run(t.Context(), Message{Role: RoleUser, Content: "question"}, nil, nil)
+	if got.StopReason != status.Completed || got.ToolCalls != 2 {
+		t.Fatal(got)
+	}
+}

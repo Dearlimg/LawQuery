@@ -124,7 +124,7 @@ func saveGuestOutcome(state *guestState, key string, entry guestRequest, outcome
 	if len(state.View.Turns) > VisibleTurns {
 		state.View.Turns = state.View.Turns[len(state.View.Turns)-VisibleTurns:]
 	}
-	state.View.Facts = appendFact(state.View.Facts, turn)
+	state.View.Facts = consultation.AppendReport(state.View.Facts, turn)
 }
 
 func (g *Guest) Begin(

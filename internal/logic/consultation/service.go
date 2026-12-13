@@ -165,6 +165,7 @@ func (s *Service) run(ctx context.Context, input Input, history []Turn, progress
 		return result, status.BadRequest
 	}
 	input = input.Redacted()
+	history = slices.DeleteFunc(slices.Clone(history), func(t Turn) bool { return t.Result.Status == status.Cancelled })
 	question, prior := input.Message, history
 	if input.Mode == RouteAgent {
 		question, prior = feedbackQuestion(input.Message, history)
@@ -230,6 +231,9 @@ func (s *Service) run(ctx context.Context, input Input, history []Turn, progress
 	if s.reviewEnabled {
 		draftLimits.ModelCalls = max(1, draftLimits.ModelCalls-1)
 		draftLimits.ToolCalls = max(1, draftLimits.ToolCalls-1)
+		// Leave room for the isolated prompt, the claims and complete statutes.
+		const reviewReserve = 12000
+		draftLimits.Tokens -= min(reviewReserve, draftLimits.Tokens/4)
 	}
 	runner, err := agent.New(s.model, state.tools(), draftLimits)
 	if err != nil {
@@ -255,8 +259,7 @@ func (s *Service) run(ctx context.Context, input Input, history []Turn, progress
 
 	stage := ProgressSearching
 	calculationFacts := currentCalculationFacts(question)
-	recent := prior[max(0, len(prior)-recentTurns):]
-	turn := modelTurn(question, recent, prepared.Facts, calculationFacts)
+	turn := modelTurn(question, prior, prepared.Facts, calculationFacts)
 	matter.bind(&turn)
 	if state.rephrasing {
 		feedbackContext(&turn, input.Message, history)

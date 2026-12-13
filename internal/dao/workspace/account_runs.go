@@ -255,7 +255,7 @@ FOR UPDATE`, user, run.ConversationID, run.Revision, runBytes(run.ID)).Scan(&mes
 			return err
 		}
 	}
-	facts = appendFact(facts, consultation.Turn{MessageID: messageID, Message: message.Text, Result: outcome.Result})
+	facts = consultation.AppendReport(facts, consultation.Turn{MessageID: messageID, Message: message.Text, Result: outcome.Result})
 	newSummary, _ := json.Marshal(facts)
 	payload, err := json.Marshal(outcome)
 	if err != nil {

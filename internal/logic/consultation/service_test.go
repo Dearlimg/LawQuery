@@ -217,7 +217,9 @@ func TestWageBatchReservesSubmission(t *testing.T) {
 			return invoke("done", submitAnswer, `{"issues":[{"status":"answered","text":"合成答复","citation_ids":["a","e"]}]}`), nil
 		}
 	})
-	result, code := New(model, source, agent.DefaultLimits(), nil).Run(t.Context(), Input{Message: "公司拖欠工资，我可以怎么处理？"}, nil)
+	limits := agent.DefaultLimits()
+	limits.ToolCalls = 8 // Exercise a deliberately constrained deployment.
+	result, code := New(model, source, limits, nil).Run(t.Context(), Input{Message: "公司拖欠工资，我可以怎么处理？"}, nil)
 	if code != status.OK || result.Status != status.Answered || len(result.Citations) != 2 {
 		t.Fatalf("status=%s stop=%s", result.Status, result.StopReason)
 	}
