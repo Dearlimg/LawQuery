@@ -792,3 +792,21 @@ textarea::placeholder, input::placeholder { color: var(--soft); opacity: 1; }
 .evidence-dialog > button { display: block; margin: 0 0 0 auto; }
 .evidence-dialog .citations { margin-top: var(--space-3); }
 .web-references > .response-text { margin-block: var(--space-3); }
+
+.citation-marker {
+  display: inline-grid;
+  place-items: center;
+  min-width: 1.55rem;
+  height: 1.55rem;
+  padding: 0 .28rem;
+  margin-inline-start: .22rem;
+  border: 0;
+  border-radius: .5rem;
+  background: var(--accent-light);
+  color: var(--accent);
+  font: 600 .78rem/1 system-ui, sans-serif;
+  vertical-align: .24em;
+  cursor: pointer;
+}
+.citation-marker:is(:hover, :focus-visible) { background: var(--accent); color: white; }
+.issue-text strong { color: var(--accent); font-weight: 600; }

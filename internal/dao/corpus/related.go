@@ -91,5 +91,5 @@ func (r *Repository) withRelated(ctx context.Context, s Snapshot, q Query, hits 
 			ordered = append(ordered, item)
 		}
 	}
-	return ordered[:min(len(ordered), maxKeywordCitations)]
+	return ordered[:min(len(ordered), MaxSearchResults)]
 }

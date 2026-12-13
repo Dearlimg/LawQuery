@@ -16,7 +16,8 @@ import (
 )
 
 const (
-	maxToolPayload      = 16 << 10
+	// MaxToolPayload limits encoded arguments and results per tool call.
+	MaxToolPayload      = 16 << 10
 	maxToolCallID       = 256
 	maxToolName         = 64
 	maxTerminalAttempts = 2
@@ -369,7 +370,7 @@ func (r *Runner) execute(ctx context.Context, call Call) (json.RawMessage, statu
 		return toolError(status.UnknownTool)
 	}
 	args := call.Function.Arguments
-	if len(args) > maxToolPayload {
+	if len(args) > MaxToolPayload {
 		return toolError(status.InvalidArguments)
 	}
 	decoder := json.NewDecoder(strings.NewReader(args))
@@ -386,13 +387,13 @@ func (r *Runner) execute(ctx context.Context, call Call) (json.RawMessage, statu
 	if errors.As(err, &rejected) {
 		if rejected.Hint != "" {
 			payload, _ := json.Marshal(map[string]string{"error": string(rejected.Code), "hint": rejected.Hint})
-			if len(payload) <= maxToolPayload {
+			if len(payload) <= MaxToolPayload {
 				return payload, rejected.Code, false
 			}
 		}
 		return toolError(rejected.Code)
 	}
-	if err != nil || len(result) > maxToolPayload || !json.Valid(result) {
+	if err != nil || len(result) > MaxToolPayload || !json.Valid(result) {
 		return toolError(status.ToolFailed)
 	}
 	if tool.OnSuccess != nil && ctx.Err() == nil {

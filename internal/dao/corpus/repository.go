@@ -27,7 +27,8 @@ const (
 	nationalJurisdiction = "CN" // National rules for mainland China.
 	maxExcerptBytes      = 4096
 	maxExactCitations    = 16
-	maxKeywordCitations  = 5
+	// MaxSearchResults bounds the candidate list shared with consultation tools.
+	MaxSearchResults     = 10
 	maxKeywordCandidates = 20
 	maxKeywordBytes      = 256
 )
@@ -232,7 +233,7 @@ func (r *Repository) Find(ctx context.Context, s Snapshot, q Query) ([]Citation,
 		citation.DocumentType = DocumentStatute
 		citation.Excerpt = string(excerpt)
 		results = append(results, citation)
-		if !exact && len(results) == maxKeywordCitations {
+		if !exact && len(results) == MaxSearchResults {
 			break
 		}
 	}

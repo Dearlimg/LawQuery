@@ -18,6 +18,8 @@ const (
 	bm25K              = 1.2
 	bm25B              = 0.75
 	rankConstant       = 60
+	baseResults        = 3
+	minSharedTerms     = 2
 	maxIndexedPassages = 30000
 )
 
@@ -183,6 +185,7 @@ func (r *Repository) loadIndex(ctx context.Context, release int64, date string) 
 
 func fuse(keyword string, lists ...[]Citation) []Citation {
 	scores := map[string]float64{}
+	lanes := map[string]int{}
 	var all []Citation
 	for lane, list := range lists {
 		weight := 1.0
@@ -193,6 +196,7 @@ func fuse(keyword string, lists ...[]Citation) []Citation {
 			if _, ok := scores[doc.ID]; !ok {
 				all = append(all, doc)
 			}
+			lanes[doc.ID]++
 			scores[doc.ID] += weight / float64(rankConstant+n+1)
 		}
 	}
@@ -203,5 +207,28 @@ func fuse(keyword string, lists ...[]Citation) []Citation {
 		}
 	}
 	slices.SortStableFunc(all, func(a, b Citation) int { return cmp.Compare(scores[b.ID], scores[a.ID]) })
-	return all[:min(len(all), maxKeywordCitations)]
+	// Preserve paraphrases at the top. Expand for agreement between lanes,
+	// literal matches or at least half the strongest lexical overlap.
+	keys := terms(keyword)
+	overlap := make(map[string]int, len(all))
+	best := 0
+	for _, doc := range all {
+		for term := range terms(doc.Excerpt) {
+			if keys[term] > 0 {
+				overlap[doc.ID]++
+			}
+		}
+		best = max(best, overlap[doc.ID])
+	}
+	kept := make([]Citation, 0, MaxSearchResults)
+	for i, doc := range all {
+		lexical := overlap[doc.ID] >= max(minSharedTerms, (best+1)/2)
+		if i < baseResults || lanes[doc.ID] > 1 || lexical || strings.Contains(doc.Excerpt, keyword) {
+			kept = append(kept, doc)
+		}
+		if len(kept) == MaxSearchResults {
+			break
+		}
+	}
+	return kept
 }

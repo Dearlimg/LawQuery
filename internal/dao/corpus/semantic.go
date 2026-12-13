@@ -99,14 +99,14 @@ func (r *Repository) verifyCandidates(
 }
 
 func selectCitations(candidates []vector.Candidate, checked map[int64]Citation) []Citation {
-	result := make([]Citation, 0, min(len(checked), maxKeywordCitations))
+	result := make([]Citation, 0, min(len(checked), MaxSearchResults))
 	for _, candidate := range candidates {
 		item, ok := checked[candidate.PassageID]
 		if !ok {
 			continue
 		}
 		result = append(result, item)
-		if len(result) == maxKeywordCitations {
+		if len(result) == MaxSearchResults {
 			break
 		}
 	}

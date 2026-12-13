@@ -93,3 +93,54 @@ func TestContextCompactsOldSearchAndRetainsLatestEvidence(t *testing.T) {
 		t.Fatalf("compacted context did not complete: %+v", result)
 	}
 }
+
+func TestWageSpecificClaimsNeedDirectSupport(t *testing.T) {
+	texts := []string{"可以向劳动行政部门投诉", "可以申请支付令", "用人单位所在地仲裁委员会管辖"}
+	for _, claim := range []string{"向公司所在地的劳动行政部门投诉", "向工作地劳动监察投诉"} {
+		if claimGap(claim, texts) == "" {
+			t.Errorf("accepted unsupported detail: %s", claim)
+		}
+	}
+	if paymentOrderGap("可以申请支付令。公司不提异议就生效。", texts) == "" {
+		t.Fatal("accepted unsupported effect of order")
+	}
+	if gap := claimGap("向劳动行政部门投诉", texts); gap != "" {
+		t.Errorf("rejected supported claim: %s", gap)
+	}
+}
+
+func TestLongEvidenceBatchDeliversWholeArticlesOnly(t *testing.T) {
+	s := newRunState(nil, corpus.Snapshot{})
+	ids := []string{}
+	for _, key := range "abcdefghij" {
+		id := string(key)
+		ids = append(ids, id)
+		s.byID[id] = corpus.Citation{ID: id, Excerpt: strings.Repeat("文", 1200)}
+	}
+	args, err := json.Marshal(map[string][]string{"ids": ids})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := s.get(t.Context(), args)
+	if err != nil || len(raw) > agent.MaxToolPayload {
+		t.Fatalf("batch: %v (%d bytes)", err, len(raw))
+	}
+	s.markRead(raw)
+	var docs []corpus.Citation
+	if err := json.Unmarshal(raw, &docs); err != nil {
+		t.Fatal(err)
+	}
+	if len(docs) == 0 || len(docs) >= len(ids) || len(s.read) != len(docs) {
+		t.Fatalf("read: %v", s.read)
+	}
+	for i, doc := range docs {
+		if doc.Excerpt != s.byID[ids[i]].Excerpt || !s.read[ids[i]] {
+			t.Fatal("incomplete evidence")
+		}
+	}
+	for _, id := range ids[len(docs):] {
+		if s.read[id] {
+			t.Fatal("marked unseen article read")
+		}
+	}
+}

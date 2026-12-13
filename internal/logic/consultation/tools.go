@@ -21,9 +21,10 @@ const (
 	submitAnswer   = "submit_answer"
 
 	maxSearchRunes = 80
+	previewRunes   = 60
 	maxIssueRunes  = 600
-	maxIssues      = 4
-	maxCitations   = 6
+	maxIssues      = 6
+	maxCitations   = corpus.MaxSearchResults
 )
 
 type runState struct {
@@ -82,10 +83,10 @@ func (s *runState) tools() []agent.Tool {
 		},
 		{
 			Definition: agent.Definition{
-				Name: getEvidence, Description: "优先用 ids 一次读取多条本轮候选原文。单条可用 id。两者只选一个。",
-				Parameters: json.RawMessage(
-					`{"type":"object","properties":{"id":{"type":"string","minLength":1},"ids":{"type":"array","minItems":1,"maxItems":6,"items":{"type":"string"},"uniqueItems":true}},"additionalProperties":false}`,
-				),
+				Name: getEvidence, Description: "按重要性用 ids 批量读取，过长时只返回前几条完整原文，缺少的按需补读。单条可用 id。两者只选一个。",
+				Parameters: json.RawMessage(fmt.Sprintf(
+					`{"type":"object","properties":{"id":{"type":"string","minLength":1},"ids":{"type":"array","minItems":1,"maxItems":%d,"items":{"type":"string"},"uniqueItems":true}},"additionalProperties":false}`, maxCitations,
+				)),
 			},
 			Run:       s.get,
 			OnSuccess: s.markRead,
@@ -131,6 +132,7 @@ func (s *runState) tools() []agent.Tool {
 }
 
 type candidate struct {
+	Preview      string `json:"preview,omitempty"`
 	Excerpt      string `json:"excerpt,omitempty"`
 	Topic        string `json:"topic,omitempty"`
 	ID           string `json:"id"`
@@ -200,11 +202,14 @@ func (s *runState) search(ctx context.Context, args json.RawMessage) (json.RawMe
 				s.emit.SourceDocument(HitsFrom([]corpus.Citation{source})[0])
 			}
 		}
-		var excerpt string
+		var excerpt, preview string
 		if s.anchor(source) {
 			excerpt = source.Excerpt
+		} else {
+			content := []rune(source.Excerpt)
+			preview = string(content[:min(len(content), previewRunes)])
 		}
-		candidates = append(candidates, candidate{Excerpt: excerpt,
+		candidates = append(candidates, candidate{Excerpt: excerpt, Preview: preview,
 			ID: source.ID, Title: source.Title, Article: source.Article, DocumentType: source.DocumentType, Topic: source.Topic,
 		})
 	}
@@ -239,13 +244,24 @@ func (s *runState) get(_ context.Context, args json.RawMessage) (json.RawMessage
 		if input.ID != "" || len(input.IDs) > maxCitations {
 			return nil, agent.Rejection{Code: status.InvalidArguments}
 		}
-		var docs []corpus.Citation
+		docs := make([]json.RawMessage, 0, len(input.IDs))
+		size := 2 // JSON array delimiters
 		for _, id := range input.IDs {
 			doc, exists := s.byID[id]
 			if !exists {
 				return nil, agent.Rejection{Code: status.InvalidCitation}
 			}
-			docs = append(docs, doc)
+			raw, err := json.Marshal(doc)
+			if err != nil {
+				return nil, err
+			}
+			if len(docs) > 0 {
+				size++ // separator
+			}
+			size += len(raw)
+			if size <= agent.MaxToolPayload || len(docs) == 0 {
+				docs = append(docs, raw)
+			}
 		}
 		return json.Marshal(docs)
 	}
@@ -283,7 +299,7 @@ func (s *runState) submit(_ context.Context, args json.RawMessage) (json.RawMess
 			CalculationIDs []string `json:"calculation_ids"`
 		} `json:"issues"`
 	}
-	if err := json.Unmarshal(args, &input); err != nil || len(input.Issues) == 0 {
+	if err := json.Unmarshal(args, &input); err != nil || len(input.Issues) == 0 || len(input.Issues) > maxIssues {
 		return nil, agent.Rejection{Code: status.InvalidArguments}
 	}
 	answer := submittedAnswer{Issues: make([]Issue, 0, len(input.Issues))}
@@ -306,6 +322,9 @@ func (s *runState) submit(_ context.Context, args json.RawMessage) (json.RawMess
 		hasStatute := false
 		if item.Status != status.Answered {
 			item.CitationIDs = []string{}
+		}
+		if len(item.CitationIDs) > maxCitations {
+			return nil, agent.Rejection{Code: status.InvalidArguments}
 		}
 		for _, id := range item.CitationIDs {
 			if !s.read[id] {

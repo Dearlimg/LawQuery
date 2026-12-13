@@ -46,3 +46,22 @@ func TestRelatedRules(t *testing.T) {
 		t.Fatal(links)
 	}
 }
+
+func TestAdaptiveResults(t *testing.T) {
+	docs := []Citation{}
+	for _, id := range "abcdefghijkl" {
+		docs = append(docs, Citation{ID: string(id), Excerpt: "其他内容"})
+	}
+	if got := len(fuse("拖欠工资", docs)); got != baseResults {
+		t.Fatalf("weak tail retained: %d", got)
+	}
+	for i := range 7 {
+		docs[i].Excerpt = "拖欠劳动者工资"
+	}
+	if got := len(fuse("拖欠工资", docs)); got != 7 {
+		t.Fatalf("lost relevant matches: %d", got)
+	}
+	if got := len(fuse("拖欠工资", docs, docs)); got != MaxSearchResults {
+		t.Fatalf("cross-lane cap: %d", got)
+	}
+}

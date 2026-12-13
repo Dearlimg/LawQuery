@@ -378,7 +378,7 @@ function citationCard(citation, number, numbered) {
     body.append(link);
   }
   card.append(body);
-  return { card, summary, number, title };
+  return { card, number, title: [title, meta].filter(Boolean).join(' · ') };
 }
 
 function appendInlineText(node, text) {
@@ -437,8 +437,10 @@ function renderIssue(issue) {
   return item;
 }
 
-function evidenceButton(citations, count) {
-  const button = element('button', 'evidence-button', '查看法律依据 · ' + count);
+function citationMarker(ref, verifiedOn) {
+  const button = element('button', 'citation-marker', String(ref.number));
+  button.title = ref.title;
+  button.setAttribute('aria-label', '依据 ' + ref.number + '，' + ref.title);
   button.type = 'button';
   button.setAttribute('aria-haspopup', 'dialog');
   button.addEventListener('click', () => {
@@ -453,6 +455,12 @@ function evidenceButton(citations, count) {
       const r = dialog.getBoundingClientRect();
       if (event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom) dialog.close();
     });
+    const citations = element('section', 'citations');
+    const heading = element('div', 'citations-heading');
+    heading.append(element('h3', '', '引用依据'));
+    if (verifiedOn) heading.append(element('small', '', '资料核验于 ' + verifiedOn));
+    ref.card.open = true;
+    citations.append(heading, ref.card);
     dialog.append(close, citations);
     document.body.append(dialog);
     dialog.showModal();
@@ -486,16 +494,23 @@ function renderResult(turn, result, research) {
   for (const issue of answers) {
     const topic = issue.topic || '';
     if (!groups.has(topic)) groups.set(topic, []);
-    groups.get(topic).push(issue.text.trim());
+    groups.get(topic).push(issue);
   }
-  for (const [topic, texts] of groups) {
+  const cited = new Set();
+  for (const [topic, entries] of groups) {
     if (groups.size > 1 && topicLabels.has(topic)) body.append(element('h3', '', topicLabels.get(topic)));
-    const prose = texts.map((text, i) => {
-      if (!i) return text;
-      if (text.includes('\n') || texts[i - 1].includes('\n')) return '\n\n' + text;
-      return /[。！？.!?；：]$/.test(texts[i - 1]) ? text : '。' + text;
-    }).join('');
-    body.append(issueBody(prose));
+    for (const issue of entries) {
+      const paragraph = issueBody(issue.text.trim());
+      const end = paragraph.querySelectorAll('p, li, h4');
+      const tail = end[end.length - 1];
+      for (const id of new Set(issue.citation_ids || [])) {
+        const ref = cards.get(id);
+        if (!tail || !ref) continue;
+        tail.append(citationMarker(ref, result.verified_on));
+        cited.add(id);
+      }
+      body.append(paragraph);
+    }
   }
   for (const issue of issues) {
     if (issue.status === 'answered') continue;
@@ -525,22 +540,36 @@ function renderResult(turn, result, research) {
     if (section.childElementCount > 2) turn.content.append(section);
   }
 
-  if (cards.size) {
+  if (cards.size && (source || !cited.size)) {
     const citations = element('section', 'citations');
-    const label = source ? '匹配原文' : result.status === 'answered' ? '引用依据' : '检索资料';
+    const label = source ? '匹配原文' : '检索资料（未作为结论依据）';
     const heading = element('div', 'citations-heading');
     heading.append(element('h3', '', label));
     if (result.verified_on) heading.append(element('small', '', `核验于 ${result.verified_on}`));
     citations.append(heading);
     citations.setAttribute('aria-label', label);
     for (const { card } of cards.values()) {
-      card.open = !source || cards.size === 1;
+      card.open = source && cards.size === 1;
       citations.append(card);
     }
-    if (source) turn.content.append(citations);
-    else body.append(evidenceButton(citations, cards.size));
+    turn.content.append(citations);
   }
   if (research && !research.hidden) {
+    for (const entry of research.querySelectorAll('.research-entry')) {
+      const rows = entry.querySelectorAll('[data-hit-id]');
+      if (!rows.length) continue;
+      let used = 0;
+      for (const row of rows) {
+        const id = row.dataset.hitId;
+        if (cited.has(id)) {
+          used++;
+          row.append(' · 已引用', citationMarker(cards.get(id), result.verified_on));
+        } else {
+          row.append(' · 未引用');
+        }
+      }
+      entry.querySelector('small').textContent = rows.length + ' 条候选 · 引用 ' + used + ' 条';
+    }
     research.open = false;
     turn.content.append(research);
   }
@@ -669,12 +698,16 @@ class StreamView {
     const hits = Array.isArray(part.hits) ? part.hits : [];
     const item = element('li', 'research-entry');
     const title = element('div', 'research-query');
-    title.append(element('span', '', query || '审核资料'), element('small', '', hits.length ? hits.length + ' 条待核对' : '未找到候选'));
+    title.append(element('span', '', query || '审核资料'), element('small', '', hits.length ? hits.length + ' 条候选' : '未找到候选'));
     item.append(title);
-    const names = new Set(hits.map((hit) => [hit.title, hit.article].filter(Boolean).join(' · ')).filter(Boolean));
-    if (names.size) {
+    if (hits.length) {
       const list = element('ul', 'research-hits');
-      for (const name of names) list.append(element('li', '', name));
+      for (const hit of hits) {
+        const article = /^\d+$/.test(hit.article) ? '第' + hit.article + '条' : hit.article;
+        const row = element('li', '', [hit.title, article].filter(Boolean).join(' · '));
+        row.dataset.hitId = hit.id || '';
+        list.append(row);
+      }
       item.append(list);
     }
     this.researchList.append(item);

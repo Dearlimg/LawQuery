@@ -84,6 +84,10 @@ func (s *runState) unsupported(item Issue) string {
 	if s.staleIssue(item) {
 		return "unrelated"
 	}
+	// A following sentence can refer to the order without naming it again.
+	if gap := paymentOrderGap(item.Text, texts); gap != "" {
+		return gap
+	}
 	for _, claim := range splitClaims.Split(item.Text, -1) {
 		if claim == "" {
 			continue
@@ -95,9 +99,39 @@ func (s *runState) unsupported(item Issue) string {
 	return ""
 }
 
+func unsupportedInspectionPlace(claim string, texts []string) bool {
+	if !includes(claim, "监察", "劳动行政", "劳动部门") {
+		return false
+	}
+	for _, place := range []string{"公司所在地", "用人单位所在地", "注册地", "用工所在地", "工作地"} {
+		if strings.Contains(claim, place) && !supports(texts, "监察", place) {
+			return true
+		}
+	}
+	return false
+}
+
+func paymentOrderGap(text string, texts []string) string {
+	if !strings.Contains(text, "支付令") {
+		return ""
+	}
+	if !supports(texts, "支付令") {
+		return "procedure"
+	}
+	for _, term := range []string{"生效", "异议", "强制执行"} {
+		if strings.Contains(text, term) && !supports(texts, "支付令", term) {
+			return "procedure"
+		}
+	}
+	return ""
+}
+
 func claimGap(claim string, texts []string) string {
 	switch {
-	case includes(claim, "申请支付令") && !supports(texts, "支付令"):
+	case unsupportedInspectionPlace(claim, texts):
+		return "location"
+	case includes(claim, "投诉") && includes(claim, "劳动行政", "劳动监察", "劳动保障监察") &&
+		!supports(texts, "投诉"):
 		return "procedure"
 	case includes(claim, "复印件") && !supports(texts, "复印件"):
 		return "materials"
