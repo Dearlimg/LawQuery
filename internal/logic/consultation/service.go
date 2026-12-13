@@ -134,6 +134,8 @@ func (s *Service) Pin(ctx context.Context) (corpus.Snapshot, error) {
 	return s.corpus.Active(ctx)
 }
 
+const reviewReserve = 12000
+
 func (s *Service) run(ctx context.Context, input Input, history []Turn, progress func(Progress), emit *Emitter) (result Result, code status.Code) {
 	if progress == nil {
 		progress = func(Progress) {}
@@ -232,7 +234,6 @@ func (s *Service) run(ctx context.Context, input Input, history []Turn, progress
 		draftLimits.ModelCalls = max(1, draftLimits.ModelCalls-1)
 		draftLimits.ToolCalls = max(1, draftLimits.ToolCalls-1)
 		// Leave room for the isolated prompt, the claims and complete statutes.
-		const reviewReserve = 12000
 		draftLimits.Tokens -= min(reviewReserve, draftLimits.Tokens/4)
 	}
 	runner, err := agent.New(s.model, state.tools(), draftLimits)
@@ -313,27 +314,45 @@ func (s *Service) run(ctx context.Context, input Input, history []Turn, progress
 	case len(state.partial) > 0 && (budgetStop || run.StopReason == status.TerminalRejected):
 		answer.Issues = state.partial
 	}
-	if len(answer.Issues) > 0 {
-		if s.reviewEnabled && overallStatus(answer.Issues) == status.Answered {
-			if emit != nil && emit.Enabled() {
-				emit.Status("checking", "正在逐项核对适用条件和例外", StateRunning)
-			}
-			data := state.reviewData(matter, answer.Issues)
-			checked, audit := s.review(ctx, data, run, s.observe(result.RunID, "review"))
-			tokens += audit.Tokens
-			if ctx.Err() != nil {
-				return stopped(result, ctx.Err())
-			}
-			if audit.StopReason != status.Completed {
-				result.StopReason = audit.StopReason
-				result.Citations = state.cited(answer.Issues)
-				return issue(result, status.RetrievalOnly, incompleteMessage(audit.StopReason)), status.OK
-			}
-			data.apply(answer.Issues, checked)
-			state.cleanAnswer(&answer)
+	var reviewed []reviewClaim
+	if len(answer.Issues) > 0 && s.reviewEnabled && overallStatus(answer.Issues) == status.Answered {
+		if emit != nil && emit.Enabled() {
+			emit.Status("checking", "正在逐项核对适用条件和例外", StateRunning)
 		}
+		data := state.reviewData(matter, answer.Issues)
+		checked, audit := s.review(ctx, data, run, s.observe(result.RunID, "review"))
+		tokens += audit.Tokens
+		run.ModelCalls += audit.ModelCalls
+		run.ToolCalls += audit.ToolCalls
+		run.Tokens += audit.Tokens
+		if ctx.Err() != nil {
+			return stopped(result, ctx.Err())
+		}
+		if audit.StopReason != status.Completed {
+			result.StopReason = audit.StopReason
+			result.Citations = state.cited(answer.Issues)
+			return issue(result, status.RetrievalOnly, incompleteMessage(audit.StopReason)), status.OK
+		}
+		reviewed = data.Claims
+		data.apply(answer.Issues, checked)
+		state.cleanAnswer(&answer)
+	}
+	if s.reviewEnabled && (run.StopReason == status.TerminalRejected || run.StopReason == status.Completed) &&
+		(len(answer.Issues) == 0 || overallStatus(answer.Issues) == status.InsufficientEvidence) {
+		repaired, cost := s.recoverAnswer(ctx, state, matter, run, result.RunID, reviewed)
+		tokens += cost
+		if ctx.Err() != nil {
+			return stopped(result, ctx.Err())
+		}
+		if len(repaired) > 0 {
+			answer.Issues = repaired
+			state.cleanAnswer(&answer)
+			result.StopReason = status.Completed
+		}
+	}
+	if len(answer.Issues) > 0 {
 		result.Issues, result.Citations = answer.Issues, state.cited(answer.Issues)
-		if run.StopReason == status.Completed {
+		if result.StopReason == status.Completed {
 			result.WebReferences = state.completeReferences(ctx)
 		}
 		if ctx.Err() != nil {
