@@ -101,6 +101,11 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	case !errors.Is(embeddingErr, config.ErrEmbeddingKeyMissing):
 		return embeddingErr
 	}
+	if ranker, err := config.LoadReranker(); err != nil {
+		logger.Warn("reranker disabled", "reason", err)
+	} else if ranker != nil {
+		repository.WithReranker(usage.MeterReranker(ranker))
+	}
 	if model != nil {
 		model = usage.MeterModel(model)
 	}

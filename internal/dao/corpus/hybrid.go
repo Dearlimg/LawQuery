@@ -184,6 +184,11 @@ func (r *Repository) loadIndex(ctx context.Context, release int64, date string) 
 }
 
 func fuse(keyword string, lists ...[]Citation) []Citation {
+	all, lanes := fusionPool(keyword, lists...)
+	return adaptive(keyword, all, lanes)
+}
+
+func fusionPool(keyword string, lists ...[]Citation) ([]Citation, map[string]int) {
 	scores := map[string]float64{}
 	lanes := map[string]int{}
 	var all []Citation
@@ -207,6 +212,10 @@ func fuse(keyword string, lists ...[]Citation) []Citation {
 		}
 	}
 	slices.SortStableFunc(all, func(a, b Citation) int { return cmp.Compare(scores[b.ID], scores[a.ID]) })
+	return all, lanes
+}
+
+func adaptive(keyword string, all []Citation, lanes map[string]int) []Citation {
 	// Preserve paraphrases at the top. Expand for agreement between lanes,
 	// literal matches or at least half the strongest lexical overlap.
 	keys := terms(keyword)

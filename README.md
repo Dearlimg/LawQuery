@@ -6,6 +6,8 @@ LawQuery 面向中国大陆法律检索与咨询。已收录领域及验证范�
 
 咨询采用快照内的中文 BM25、向量检索和加权 RRF 融合。查原文仍按法规名、条号和日期精确查询。领域覆盖、工具边界与验收方法见[第二阶段说明](docs/superpowers/plans/2026-12-12-stage2-retrieval.md)。
 
+可选精排默认关闭。完成 MySQL 第 4 版迁移后设置 `RERANK_ENABLED=true`，默认使用千问 qwen3-rerank。超时、配额不足或响应无效时沿用原融合结果。密钥、用量与实测数据见[第三阶段消融实验](docs/superpowers/plans/2026-12-13-stage3-rerank.md)。
+
 默认允许 web_search 实时核对预设的官方页面。设置 LAWQUERY_WEB_SEARCH=off 关闭。可选 BRAVE_SEARCH_API_KEY 用来扩展政府网站链接搜索，密钥只注入后端环境。前端把联网参考和审核依据分开展示。
 
 ## 多轮咨询与调用预算

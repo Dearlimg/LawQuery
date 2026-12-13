@@ -10,15 +10,38 @@ import (
 )
 
 type testModelUsage struct {
+	metric     string
 	reserveErr error
 	reserved   int
 	state      string
 	units      int
 }
 
-func (u *testModelUsage) reserve(_ context.Context, _ string, units, _, _ int) ([]byte, error) {
+func (u *testModelUsage) reserve(_ context.Context, metric string, units, _, _ int) ([]byte, error) {
+	u.metric = metric
 	u.reserved = units
 	return []byte{1}, u.reserveErr
+}
+
+type testReranker struct{ calls int }
+
+func (r *testReranker) Rank(context.Context, string, []string) ([]int, error) {
+	r.calls++
+	return []int{1, 0}, nil
+}
+
+func TestRerankAccounting(t *testing.T) {
+	ledger := &testModelUsage{}
+	provider := &testReranker{}
+	ranker := meteredReranker{usage: ledger, ranker: provider}
+	docs := []string{"a", "b"}
+	if _, err := ranker.Rank(t.Context(), "q", docs); err != nil || ledger.metric != "rerank_calls" || ledger.state != "actual" || ledger.units != 1 {
+		t.Fatal(err, ledger)
+	}
+	*ledger = testModelUsage{reserveErr: status.ErrQuotaExhausted}
+	if _, err := ranker.Rank(t.Context(), "q", docs); !errors.Is(err, status.ErrQuotaExhausted) || provider.calls != 1 {
+		t.Fatal("reranker called after quota denial", err)
+	}
 }
 
 func (u *testModelUsage) settle(_ context.Context, _ []byte, state string, units int) error {

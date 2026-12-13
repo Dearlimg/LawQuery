@@ -99,7 +99,7 @@ func Check(db *sql.DB) func(context.Context) error {
 }
 
 func CheckMySQL(db *sql.DB) func(context.Context) error {
-	return checkVersion(db, 3)
+	return checkVersion(db, 4)
 }
 
 func checkVersion(db *sql.DB, minimum int) func(context.Context) error {

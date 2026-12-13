@@ -7,6 +7,7 @@ import (
 	"errors"
 	"time"
 
+	"LawQuery/internal/dao/corpus"
 	"LawQuery/internal/logic/agent"
 	"LawQuery/internal/status"
 	"LawQuery/pkg/embedding"
@@ -154,17 +155,40 @@ type MeteredEmbedder struct {
 }
 
 func (m MeteredEmbedder) Embed(ctx context.Context, input string, kind embedding.Kind) ([]float32, error) {
-	id, err := m.Usage.reserve(ctx, "embedding_calls", 1, 200, 10000)
+	return meteredRetrieval(ctx, m.Usage, "embedding_calls", func() ([]float32, error) {
+		return m.Embedder.Embed(ctx, input, kind)
+	})
+}
+
+type meteredReranker struct {
+	usage  modelUsage
+	ranker corpus.Reranker
+}
+
+func (u *Usage) MeterReranker(ranker corpus.Reranker) corpus.Reranker {
+	return meteredReranker{usage: u, ranker: ranker}
+}
+
+func (m meteredReranker) Rank(ctx context.Context, query string, docs []string) ([]int, error) {
+	return meteredRetrieval(ctx, m.usage, "rerank_calls", func() ([]int, error) {
+		return m.ranker.Rank(ctx, query, docs)
+	})
+}
+
+// Each retrieval provider has an independent daily allowance.
+func meteredRetrieval[T any](ctx context.Context, usage modelUsage, metric string, invoke func() ([]T, error)) ([]T, error) {
+	const personalLimit, globalLimit = 200, 10000
+	id, err := usage.reserve(ctx, metric, 1, personalLimit, globalLimit)
 	if err != nil {
 		return nil, err
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, errors.Join(err, m.Usage.settle(ctx, id, "released", 0))
+		return nil, errors.Join(err, usage.settle(ctx, id, "released", 0))
 	}
-	result, err := m.Embedder.Embed(ctx, input, kind)
+	result, err := invoke()
 	state := "actual"
 	if err != nil {
 		state = "estimated"
 	}
-	return result, errors.Join(err, m.Usage.settle(ctx, id, state, 1))
+	return result, errors.Join(err, usage.settle(ctx, id, state, 1))
 }

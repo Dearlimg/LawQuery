@@ -44,6 +44,7 @@ var (
 )
 
 type Repository struct {
+	ranker     Reranker
 	db         *sql.DB
 	semantic   *semanticSearch
 	lexical    atomic.Pointer[lexicalIndex]
@@ -168,7 +169,11 @@ func (r *Repository) Find(ctx context.Context, s Snapshot, q Query) ([]Citation,
 			return nil, ctx.Err()
 		}
 		if len(lexical) > 0 || len(semantic) > 0 {
-			return r.withRelated(ctx, s, q, fuse(keyword, semantic, lexical)), nil
+			hits, err := r.rankCandidates(ctx, keyword, semantic, lexical)
+			if err != nil {
+				return nil, err
+			}
+			return r.withRelated(ctx, s, q, hits), nil
 		}
 		if lexErr != nil && searchErr != nil {
 			return nil, lexErr
