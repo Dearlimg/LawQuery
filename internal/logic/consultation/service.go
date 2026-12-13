@@ -7,7 +7,6 @@ import (
 	"errors"
 	"log/slog"
 	"slices"
-	"strings"
 
 	"LawQuery/internal/dao/corpus"
 	"LawQuery/internal/logic/agent"
@@ -169,11 +168,8 @@ func (s *Service) run(ctx context.Context, input Input, history []Turn, progress
 	input = input.Redacted()
 	history = slices.DeleteFunc(slices.Clone(history), func(t Turn) bool { return t.Result.Status == status.Cancelled })
 	question, prior := input.Message, history
-	if input.Mode == RouteAgent {
-		question, prior = feedbackQuestion(input.Message, history)
-	}
 	matter := buildMatter(question, prior)
-	topics := matter.Focus
+
 	if input.Mode == RouteAgent && matter.needsSafety() {
 		result.SafetyNotice = "如仍有危险，请先到安全地点并拨打 110。受伤请及时就医，紧急情况拨打 120。"
 		if matter.Risk == "immediate" {
@@ -224,14 +220,10 @@ func (s *Service) run(ctx context.Context, input Input, history []Turn, progress
 	state := newRunState(s.corpus, snapshot, emit)
 	state.audit = &validationAudit{logger: s.logger, runID: result.RunID, phase: "draft"}
 	defer func() { state.audit.finish(result.Issues, len(result.Citations)) }()
-	state.semanticReview = s.reviewEnabled
-	state.topics = topics
 	state.question = question
-	state.rephrasing = question != input.Message
+
 	state.web = s.web
 	state.regionContext = locationContext(question, prior)
-	state.identityFollowup = !s.reviewEnabled && slices.Equal(topics, []string{"labor"}) &&
-		materialFollowup.MatchString(question) && strings.Contains(question, "身份证")
 	draftLimits := s.limits
 	if s.reviewEnabled {
 		draftLimits.ModelCalls = max(1, draftLimits.ModelCalls-1)
@@ -265,12 +257,6 @@ func (s *Service) run(ctx context.Context, input Input, history []Turn, progress
 	calculationFacts := currentCalculationFacts(question)
 	turn := modelTurn(question, prior, prepared.Facts, calculationFacts)
 	matter.bind(&turn)
-	if state.rephrasing {
-		feedbackContext(&turn, input.Message, history)
-	}
-	if hint := state.proceduralHint(); hint != "" {
-		turn.System = append(turn.System, agent.Message{Role: agent.RoleSystem, Content: hint})
-	}
 	for _, fact := range calculationFacts {
 		state.mathFacts[fact.ID] = fact
 	}
@@ -322,15 +308,6 @@ func (s *Service) run(ctx context.Context, input Input, history []Turn, progress
 			emit.Status("checking", "正在逐项核对适用条件和例外", StateRunning)
 		}
 		data := state.reviewData(matter, answer.Issues)
-		// When the draft needs several review batches but only one can run,
-		// spend it on the core remedies rather than an arbitrary subset.
-		if min(s.limits.ModelCalls-run.ModelCalls, s.limits.ToolCalls-run.ToolCalls) == 1 &&
-			len(data.Statutes)*reviewTokensPerCitation > s.limits.MaxOutput {
-			if core := state.wageProposals(); len(core) > 0 {
-				answer.Issues = core
-				data = state.reviewData(matter, core)
-			}
-		}
 		state.audit.setPhase("review")
 		checked, audit := s.review(ctx, data, run, s.observe(result.RunID, "review"))
 		tokens += audit.Tokens
@@ -353,7 +330,9 @@ func (s *Service) run(ctx context.Context, input Input, history []Turn, progress
 				}
 			}
 			retry := data.apply(answer.Issues, checked)
-			if overallStatus(answer.Issues) == status.Answered {
+			if slices.ContainsFunc(answer.Issues, func(i Issue) bool {
+				return i.Status == status.Answered || i.Status == status.NeedsClarification
+			}) {
 				state.target = state.partialTarget(answer.Issues, retry)
 			}
 		}
@@ -382,9 +361,6 @@ func (s *Service) run(ctx context.Context, input Input, history []Turn, progress
 	}
 	if len(answer.Issues) > 0 {
 		result.Issues, result.Citations = answer.Issues, state.cited(answer.Issues)
-		if result.StopReason == status.Completed {
-			result.WebReferences = state.completeReferences(ctx)
-		}
 		if ctx.Err() != nil {
 			return stopped(result, ctx.Err())
 		}
@@ -409,7 +385,7 @@ func (s *Service) run(ctx context.Context, input Input, history []Turn, progress
 	case status.TokenBudget, status.ModelBudget, status.ToolBudget, status.TerminalRejected:
 		return issue(result, status.ServiceUnavailable, incompleteMessage(run.StopReason)), status.OK
 	default:
-		return issue(result, status.InsufficientEvidence, "本轮未取得足够依据。可补充时间、地区或具体争议，或切换到查原文。"), status.OK
+		return issue(result, status.InsufficientEvidence, state.missing("law")), status.OK
 	}
 }
 

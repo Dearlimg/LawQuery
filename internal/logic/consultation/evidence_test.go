@@ -94,21 +94,6 @@ func TestContextCompactsOldSearchAndRetainsLatestEvidence(t *testing.T) {
 	}
 }
 
-func TestWageSpecificClaimsNeedDirectSupport(t *testing.T) {
-	texts := []string{"可以向劳动行政部门投诉", "可以申请支付令", "用人单位所在地仲裁委员会管辖"}
-	for _, claim := range []string{"向公司所在地的劳动行政部门投诉", "向工作地劳动监察投诉"} {
-		if claimGap(claim, texts) == "" {
-			t.Errorf("accepted unsupported detail: %s", claim)
-		}
-	}
-	if paymentOrderGap("可以申请支付令。公司不提异议就生效。", texts) == "" {
-		t.Fatal("accepted unsupported effect of order")
-	}
-	if gap := claimGap("向劳动行政部门投诉", texts); gap != "" {
-		t.Errorf("rejected supported claim: %s", gap)
-	}
-}
-
 func TestLongEvidenceBatchDeliversWholeArticlesOnly(t *testing.T) {
 	s := newRunState(nil, corpus.Snapshot{})
 	ids := []string{}

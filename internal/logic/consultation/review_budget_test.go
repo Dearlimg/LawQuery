@@ -79,12 +79,21 @@ func TestWageRecoveryAtBudgetBoundary(t *testing.T) {
 						return invoke("bad", "review_issues", `{"checks":[]}`), nil
 					}
 				}
+				if req.Tools[0].Name == submitAnswer {
+					return invoke("repair", submitAnswer, `{"issues":[{"status":"answered","text":"可以向劳动行政部门投诉。","citation_ids":["a"]}]}`), nil
+				}
 				if req.Tools[0].Name != "review_issues" || strings.Contains(req.Messages[1].Content, "额外补偿") {
 					t.Fatal("expected isolated short review")
 				}
 				return invoke("ok", "review_issues", `{"checks":[{"index":0,"verdict":"rule","quotes":[{"id":"a","quote":"劳动者可以向劳动行政部门投诉"}],"facts":[]}]}`), nil
 			})
 			r, code := New(model, source, limits, nil).WithApplicabilityReview().Run(t.Context(), Input{Message: "公司拖欠工资，我可以怎么处理？"}, nil)
+			if mode != "format" {
+				if code != status.OK || r.Status != status.RetrievalOnly || calls > limits.ModelCalls {
+					t.Fatal(calls, r)
+				}
+				return
+			}
 			if code != status.OK || r.Status != status.Answered || r.StopReason != status.Completed || len(r.Citations) != 1 || r.Citations[0].ID != "a" || calls > limits.ModelCalls {
 				t.Fatal(calls, r.Status, r.StopReason)
 			}
@@ -110,7 +119,7 @@ func TestThreeSearchesElevenCitationsLastReview(t *testing.T) {
 			source.found = nil
 			ids := []string{"bcdef", "ghijk"}[calls-2]
 			for _, id := range ids {
-				source.found = append(source.found, corpus.Citation{ID: string(id), Title: "附加资料", Topic: "labor", DocumentType: corpus.DocumentStatute, Excerpt: "合成条文。"})
+				source.found = append(source.found, corpus.Citation{ID: string(id), Title: "附加资料", Topic: "labor", DocumentType: corpus.DocumentStatute, Excerpt: "符合条件的可以申请先予执行。"})
 			}
 			return invoke(ids, searchStatutes, `{"query":"劳动争议`+ids+`"}`), nil
 		case 4:
@@ -128,10 +137,12 @@ func TestThreeSearchesElevenCitationsLastReview(t *testing.T) {
 			return resp, nil
 		case 7:
 			var in reviewInput
-			if err := json.Unmarshal([]byte(req.Messages[1].Content), &in); err != nil || len(in.Statutes) != 2 || in.Statutes["m"].Article != "5" || in.Statutes["a"].Article != "9" {
-				t.Fatal("last call not reserved for core advice", in.Claims)
+			if err := json.Unmarshal([]byte(req.Messages[1].Content), &in); err != nil || len(in.Claims) != 2 || in.Claims[0].Text != "向劳动行政部门投诉最快。" || in.Claims[1].Index != 3 {
+				t.Fatal("last review must use the actual draft", in.Claims)
 			}
-			return invoke("audit", "review_issues", `{"checks":[{"index":0,"verdict":"rule","quotes":[{"id":"a","quote":"劳动者可以向劳动行政部门投诉"}],"facts":[]},{"index":1,"verdict":"rule","quotes":[{"id":"m","quote":"可以向劳动争议仲裁委员会申请仲裁"}],"facts":[]}]}`), nil
+			return invoke("audit", "review_issues", `{"checks":[
+ {"index":0,"verdict":"unsupported","quotes":[],"facts":[]},
+ {"index":3,"verdict":"rule","quotes":[{"id":"k","quote":"申请先予执行"}],"facts":[]}]}`), nil
 		}
 		t.Fatal(calls)
 		return agent.Response{}, nil
@@ -146,29 +157,26 @@ func TestThreeSearchesElevenCitationsLastReview(t *testing.T) {
 		}
 	})
 	r, code := New(model, source, limits, nil).WithApplicabilityReview().RunWithEvents(t.Context(), Input{Message: "公司拖欠工资，我可以怎么处理？"}, nil, stream)
-	if code != status.OK || r.Status != status.Answered || len(r.Citations) != 2 || source.searches != 3 || !strings.Contains(visible, "投诉") || !strings.Contains(visible, "仲裁") || strings.Contains(visible, "最快") {
+	if code != status.OK || r.Status != status.Answered || len(r.Citations) != 1 || r.Citations[0].ID != "k" || source.searches != 3 || !strings.Contains(visible, "先予执行") || strings.Contains(visible, "仲裁") || strings.Contains(visible, "最快") {
 		t.Fatal(calls, r.Status, visible)
 	}
 }
 
-func TestWageOverviewKeepsActionableAdvice(t *testing.T) {
-	s := runState{topics: []string{"labor"}, question: "公司拖欠工资，我可以怎么处理？"}
+func TestPreserveAgentIssuesAcrossQuestions(t *testing.T) {
+	s := runState{question: "公司拖欠工资，我可以怎么处理？"}
 	answer := submittedAnswer{Issues: []Issue{
 		{Status: status.Answered, Text: "可以申请仲裁。"},
 		{Status: status.InsufficientEvidence, Text: "这部分缺少直接支持结论的法条。"},
 		{Status: status.NeedsReview, Text: "这部分未完成原文核对，暂不提供结论。"},
 	}}
-	if !strings.Contains(s.proceduralHint(), "投诉") || !strings.Contains(s.proceduralHint(), "仲裁") {
-		t.Error("missing overview guidance")
-	}
 	s.cleanAnswer(&answer)
-	if len(answer.Issues) != 1 || answer.Issues[0].Status != status.Answered {
+	if len(answer.Issues) != 3 || answer.Issues[0].Status != status.Answered {
 		t.Error(answer)
 	}
 	s.question = "公司拖欠工资，我可以怎么处理？还要哪些材料？"
 	answer.Issues = append(answer.Issues, Issue{Status: status.InsufficientEvidence, Text: s.missing("materials")})
 	s.cleanAnswer(&answer)
-	if len(answer.Issues) != 2 {
+	if len(answer.Issues) != 4 {
 		t.Error("explicit follow-up gap lost")
 	}
 }

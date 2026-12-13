@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"os"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -20,6 +21,12 @@ import (
 	"LawQuery/pkg/embedding"
 	"LawQuery/pkg/officialweb"
 	_ "github.com/jackc/pgx/v5/stdlib"
+)
+
+// Evaluation metrics only. Never used to edit the agent's response.
+var (
+	charge   = regexp.MustCompile("收费|免费|收取|交费|出钱|缴费|费用|付费|交纳|缴纳|受理费|申请费|花钱")
+	parallel = regexp.MustCompile("可.{0,10}(并行|同时进行|同时使用|同时申请)")
 )
 
 // This opt-in test reads the active snapshot and calls the configured model APIs.

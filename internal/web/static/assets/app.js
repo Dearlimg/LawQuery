@@ -52,8 +52,6 @@ const issueLabels = new Map(Object.entries({
   source_lookup: '法条原文',
   needs_clarification: '需要补充信息',
   out_of_scope: '超出咨询范围',
-  insufficient_evidence: '依据不足',
-  needs_review: '需要进一步核对',
   retrieval_only: '已找到参考资料',
   service_unavailable: '服务暂不可用',
   [codes.cancelled]: '已停止',
@@ -492,6 +490,7 @@ function renderResult(turn, result, research) {
   const topicLabels = new Map([['injury', '人身伤害'], ['labor', '劳动争议'], ['rental', '租赁'], ['contract', '合同'], ['family','婚姻家庭'], ['inheritance','继承'], ['property','物权'], ['personality','人格权'], ['civil_general','民法总则'], ['tort','侵权责任']]);
   const mixed = new Set(issues.map(i => i.topic).filter(Boolean)).size > 1;
   const answers = issues.filter(i => i.status === 'answered' && i.text);
+  const hasResponse = answers.length > 0 || issues.some(i => i.status === 'needs_clarification' && i.text);
   const groups = new Map();
   for (const issue of answers) {
     const topic = issue.topic || '';
@@ -516,7 +515,9 @@ function renderResult(turn, result, research) {
   }
   for (const issue of issues) {
     if (issue.status === 'answered') continue;
-    if (issue.status === 'needs_clarification' && issue.text) body.append(issueBody(issue.text));
+    if (['insufficient_evidence', 'needs_review'].includes(issue.status)) {
+      if (!hasResponse && issue.text) body.append(issueBody(issue.text));
+    } else if (['needs_clarification', 'out_of_scope'].includes(issue.status) && issue.text) body.append(issueBody(issue.text));
     else body.append(renderIssue(issue, mixed && topicLabels.get(issue.topic)));
   }
   if (!body.childElementCount) {

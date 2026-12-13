@@ -1,6 +1,12 @@
 package consultation
 
-import "LawQuery/internal/status"
+import (
+	"regexp"
+
+	"LawQuery/internal/status"
+)
+
+var numericTerm = regexp.MustCompile("[0-9零一二三四五六七八九十百两]+(?:个?月|天|日|年|周|元|倍|%)")
 
 const maxSummaryReports = 24
 

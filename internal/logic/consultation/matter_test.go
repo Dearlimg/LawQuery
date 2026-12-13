@@ -6,7 +6,6 @@ import (
 	"strings"
 	"testing"
 
-	"LawQuery/internal/dao/corpus"
 	"LawQuery/internal/logic/agent"
 	"LawQuery/internal/status"
 )
@@ -82,9 +81,7 @@ func TestDangerWithoutModelAndBeyondRecentHistory(t *testing.T) {
 	if code != status.ModelUnavailable || first.Stage != "safety" || first.Label != result.SafetyNotice || !strings.Contains(first.Label, "110") {
 		t.Fatal(result, first)
 	}
-	s := newRunState(nil, corpus.Snapshot{})
-	s.topics = buildMatter("他派人威胁我", reports("公司拖欠工资", "他打了我")).Focus
-	if !slices.Equal(s.searchTopics("用人单位对我进行恐吓"), []string{"injury"}) {
-		t.Fatal(s.topics)
+	if got := buildMatter("他派人威胁我", reports("公司拖欠工资", "他打了我")).Focus; !slices.Equal(got, []string{"injury"}) {
+		t.Fatal(got)
 	}
 }

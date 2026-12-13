@@ -23,7 +23,7 @@ func TestWageRecovery(t *testing.T) {
 				calls++
 				switch calls {
 				case 1:
-					if req.Messages[len(req.Messages)-1].Content != question {
+					if req.Messages[len(req.Messages)-1].Content != map[bool]string{true: "回答呢？", false: question}[mode == "rejected"] {
 						t.Fatal("lost original question")
 					}
 					return invoke("s", searchStatutes, `{"query":"拖欠工资"}`), nil
@@ -36,6 +36,13 @@ func TestWageRecovery(t *testing.T) {
 					}
 					return invoke("audit", "review_issues", `{"checks":[{"index":0,"verdict":"missing_condition","quotes":[],"facts":[]}]}`), nil
 				case 4:
+					if req.Tools[0].Name != submitAnswer {
+						t.Fatal("expected agent repair")
+					}
+					return invoke("new", submitAnswer, `{"issues":[
+ {"status":"answered","text":"可以向劳动行政部门投诉。","citation_ids":["a"]},
+ {"status":"answered","text":"不愿调解时可以申请仲裁。","citation_ids":["b"]}]}`), nil
+				case 5:
 					if mode == "limited" || req.Tools[0].Name != "review_issues" || strings.Contains(req.Messages[1].Content, "一定能") {
 						t.Fatal("unsafe recovery")
 					}
@@ -59,7 +66,7 @@ func TestWageRecovery(t *testing.T) {
 			}
 			r, code := New(model, source, limits, nil).WithApplicabilityReview().Run(t.Context(), input, history)
 			if mode == "limited" || mode == "failedReview" {
-				if r.Status == status.Answered || len(r.Citations) > 0 || mode == "failedReview" && calls != 4 {
+				if r.Status == status.Answered || len(r.Citations) > 0 || mode == "failedReview" && calls != 5 {
 					t.Fatal(calls, r)
 				}
 				return
@@ -74,7 +81,7 @@ func TestWageRecovery(t *testing.T) {
 func TestConciseRecoveryWithReadEvidenceOnly(t *testing.T) {
 	source := &corpusFixture{found: []corpus.Citation{
 		{ID: "a", Topic: "rental", DocumentType: corpus.DocumentStatute, Excerpt: "当事人可以申请调解。"},
-		{ID: "b", Topic: "rental", DocumentType: corpus.DocumentStatute, Excerpt: "未读干扰资料。"},
+		{ID: "b", Topic: "rental", DocumentType: corpus.DocumentStatute, Excerpt: strings.Repeat("未读干扰资料。", 60)},
 	}}
 	calls := 0
 	model := streamModelFunc(func(_ context.Context, req agent.Request, emit func(agent.Chunk)) (agent.Response, error) {

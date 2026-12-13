@@ -45,14 +45,17 @@ func (a *validationAudit) finish(issues []Issue, citations int) {
 	if a == nil || a.logger == nil {
 		return
 	}
-	answered := 0
+	answered, gaps := 0, 0
 	for _, i := range issues {
 		if i.Status == status.Answered {
 			answered++
+		} else if i.Status == status.InsufficientEvidence || i.Status == status.NeedsReview {
+			gaps++
 		}
 	}
 	a.logger.Info(
 		"consultation result",
-		"run_id", a.runID, "issue_count", len(issues), "answered_count", answered, "citation_count", citations,
+		"run_id", a.runID, "issue_count", len(issues), "answered_count", answered,
+		"evidence_gap_count", gaps, "citation_count", citations,
 	)
 }

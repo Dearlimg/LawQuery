@@ -7,7 +7,6 @@ import (
 	"net"
 	"regexp"
 	"strings"
-	"time"
 
 	"LawQuery/internal/logic/agent"
 	"LawQuery/internal/status"
@@ -44,7 +43,7 @@ func (s *runState) webTool() agent.Tool {
 		},
 	})
 	return agent.Tool{Definition: agent.Definition{Name: "web_search",
-		Description: "实时查询政府、法院办事资料，结果由系统独立展示。全国规则选全国，地方事项仅用用户确认的办理地，籍贯不算。网页不能作快照法条引用。",
+		Description: webDescription,
 		Parameters:  schema}, Run: s.webSearch, Replayable: true}
 }
 
@@ -101,30 +100,4 @@ func (s *runState) webSearch(ctx context.Context, args json.RawMessage) (json.Ra
 	// No third-party instructions or snippets are passed into the model.
 	return json.Marshal(map[string]any{"status": "links_displayed", "subject": in.Subject, "count": len(refs),
 		"hint": "页面已单列官方参考链接。只用审核证据回答法律结论，缺证事项填 gap。"})
-}
-
-// Supplement a missed national fee or timeline lookup without exposing case data.
-// At most one fixed-page lookup, inside the original request deadline.
-func (s *runState) completeReferences(ctx context.Context) []officialweb.Reference {
-	if s.web == nil || s.webCalls != 0 || ctx.Err() != nil {
-		return s.links
-	}
-	var subject string
-	switch {
-	case s.processingTime() && includes(s.question, "打官司", "一审"):
-		subject = "一审普通程序审限"
-		if includes(s.question, "简易") {
-			subject = "一审简易程序审限"
-		}
-	case s.focus() == "费用" && includes(s.question, "支付令"):
-		subject = "支付令申请费"
-	default:
-		return s.links
-	}
-	const supplementTimeout = 1500 * time.Millisecond
-	ctx, cancel := context.WithTimeout(ctx, supplementTimeout)
-	defer cancel()
-	data, _ := json.Marshal(map[string]string{"subject": subject, "region": "全国"})
-	_, _ = s.webSearch(ctx, data)
-	return s.links
 }

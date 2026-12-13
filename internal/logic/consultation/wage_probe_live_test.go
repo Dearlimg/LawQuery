@@ -158,4 +158,31 @@ func TestLiveSemanticContrast(t *testing.T) {
 			t.Errorf("claim %d got %s", i, item.Status)
 		}
 	}
+	// Former keyword checks now exercise the semantic reviewer directly.
+	for _, tc := range []struct {
+		question, excerpt, supported string
+		rejected                     []string
+	}{
+		{"如何投诉，支付令有什么效果？", "可以向劳动行政部门投诉，可以申请支付令。", "可以向劳动行政部门投诉。",
+			[]string{"向公司所在地的劳动行政部门投诉。", "向工作地劳动监察投诉。", "公司不提异议支付令就生效。"}},
+		{"办理要多久？", "劳动仲裁自受理之日起四十五日内结案，延长不超过十五日。", "劳动仲裁自受理之日起45日内结案，延长不超过15日。",
+			[]string{"一审简易程序三个月。", "仲裁通常一个半月左右。", "三条路径可以并行使用。", "仲裁十天内结束。", "终局裁决和非终局裁决均逾期生效。"}},
+		{"需要交费吗？", "第五十三条 劳动争议仲裁不收费。", "劳动争议仲裁不收费。",
+			[]string{"劳动监察投诉免费。", "邮寄费均由对方承担。", "复印、邮寄等自行支出法律未规定由对方承担。"}},
+	} {
+		data := reviewInput{Question: tc.question, Statutes: map[string]candidate{"a": {ID: "a", Excerpt: tc.excerpt}}}
+		for i, text := range append([]string{tc.supported}, tc.rejected...) {
+			data.Claims = append(data.Claims, reviewClaim{Index: i, Text: text, IDs: []string{"a"}})
+		}
+		result, run := svc.review(t.Context(), data, agent.Result{}, nil)
+		if run.StopReason != status.Completed || len(result.Checks) != len(data.Claims) {
+			t.Errorf("incomplete review for %s", tc.question)
+			continue
+		}
+		for _, check := range result.Checks {
+			if data.supported(data.Claims[check.Index], check) != (check.Index == 0) {
+				t.Errorf("unexpected verdict for %s", data.Claims[check.Index].Text)
+			}
+		}
+	}
 }

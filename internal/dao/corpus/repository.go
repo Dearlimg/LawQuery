@@ -151,12 +151,9 @@ func (r *Repository) Find(ctx context.Context, s Snapshot, q Query) ([]Citation,
 		if keyword == "" || len(keyword) > maxKeywordBytes {
 			return results, nil
 		}
-		topics := q.Topics
-		if len(topics) == 0 {
-			topics = SearchTopics(keyword)
-		}
+		// Only explicit filters restrict recall. Query terms affect ranking.
 		options := vector.SearchOptions{
-			Topics: strings.Join(topics, ","), MaxDistance: vector.DefaultMaxCosineDistance,
+			Topics: strings.Join(q.Topics, ","), MaxDistance: vector.DefaultMaxCosineDistance,
 		}
 		if q.VectorDiagnostics != nil {
 			options.MaxDistance = q.VectorDiagnostics.MaxDistance
@@ -165,7 +162,7 @@ func (r *Repository) Find(ctx context.Context, s Snapshot, q Query) ([]Citation,
 		if q.VectorDiagnostics != nil {
 			return semantic, searchErr
 		}
-		q.Keyword, q.Topics = keyword, topics
+		q.Keyword = keyword
 		lexical, lexErr := r.lexicalFind(ctx, s, releaseID, date, q)
 		if ctx.Err() != nil {
 			return nil, ctx.Err()

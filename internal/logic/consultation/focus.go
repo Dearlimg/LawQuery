@@ -2,10 +2,6 @@ package consultation
 
 import (
 	"regexp"
-	"slices"
-
-	"LawQuery/internal/dao/corpus"
-	"LawQuery/internal/status"
 )
 
 var (
@@ -24,21 +20,6 @@ func isFollowup(q string) bool {
 	return feeIntent.MatchString(q) || timeIntent.MatchString(q) || placeIntent.MatchString(q)
 }
 
-func (s *runState) focus() string {
-	if !slices.Contains(s.topics, "labor") {
-		return ""
-	}
-	switch {
-	case placeIntent.MatchString(s.question):
-		return "管辖"
-	case feeIntent.MatchString(s.question):
-		return "费用"
-	case timeIntent.MatchString(s.question):
-		return "期限"
-	}
-	return ""
-}
-
 var gapLabels = map[string]string{
 	"other_costs":    "复印、邮寄等支出的承担方式",
 	"inspection_fee": "劳动监察投诉是否收费", "court_fee": "法院收费标准", "legal_aid": "律师费用或法律援助条件",
@@ -47,60 +28,9 @@ var gapLabels = map[string]string{
 }
 
 func (s *runState) missing(key string) string {
-	if key == "materials" && materialFollowup.MatchString(s.question) && includes(s.question, "证件", "身份证", "复印件") {
-		return "具体要出示哪些证件、是否要带原件或复印件以及份数，请向办理窗口确认。"
-	}
 	label := gapLabels[key]
-	if key == "" || key == "law" {
-		switch s.focus() {
-		case "费用":
-			label = "各项办理费用"
-		case "期限":
-			label = "办理期限"
-			if s.processingTime() {
-				label = gapLabels["duration"]
-			}
-		case "管辖":
-			label = gapLabels["location"]
-		default:
-			if materialFollowup.MatchString(s.question) {
-				label = gapLabels["materials"]
-			}
-		}
+	if label == "" || key == "law" {
+		return mixedNotice
 	}
-	if label == "" {
-		label = gapLabels["law"]
-	}
-	return "关于" + label + "，现有审核资料不足以确认。"
-}
-
-func (s *runState) needsLocation() bool {
-	return s.focus() == "管辖" && homeOnly.MatchString(s.question) && !workLocation.MatchString(s.question)
-}
-
-// A closed label prevents the model from smuggling an unsupported conclusion into a gap.
-func (s *runState) clarifyLocation(a *submittedAnswer) {
-	if !s.needsLocation() {
-		return
-	}
-	for _, issue := range a.Issues {
-		if issue.Status == status.NeedsClarification && workLocation.MatchString(issue.Text) {
-			return
-		}
-	}
-	prompt := Issue{Status: status.NeedsClarification, Text: "你实际在哪个市、区县上班？如果知道，也请补充用人单位所在地。", CitationIDs: []string{}}
-	if len(a.Issues) < maxIssues {
-		a.Issues = append(a.Issues, prompt)
-	}
-}
-
-func (s *runState) citationTexts(item Issue) []string {
-	var texts []string
-	for _, id := range item.CitationIDs {
-		doc := s.byID[id]
-		if doc.DocumentType == corpus.DocumentStatute {
-			texts = append(texts, doc.Excerpt)
-		}
-	}
-	return texts
+	return "关于" + label + "，建议结合具体情况向办理机构核实。"
 }

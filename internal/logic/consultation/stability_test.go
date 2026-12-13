@@ -17,11 +17,11 @@ func TestFeedbackStaysWithLatestQuestionAfterRetrievalOnly(t *testing.T) {
 	}}}
 	for _, step := range []struct{ message, question, hint string }{
 		{"你的回答可信不", wageJourney[0], "上一轮待复核内容"},
-		{"我要的是建议", injury, "可执行的建议"},
-		{"那我接下来该怎么做", injury, "可执行的建议"},
+		{"我要的是建议", injury, injury},
+		{"那我接下来该怎么做", injury, injury},
 	} {
 		model := modelFunc(func(_ context.Context, req agent.Request) (agent.Response, error) {
-			if req.Messages[len(req.Messages)-1].Content != step.question {
+			if req.Messages[len(req.Messages)-1].Content != step.message {
 				t.Fatal("lost question", step)
 			}
 			found := false
@@ -45,7 +45,7 @@ func TestFeedbackStaysWithLatestQuestionAfterRetrievalOnly(t *testing.T) {
 		}
 	}
 	for _, q := range []string{"你的回答可信不，房东不退押金怎么办", "我要的是建议，律师费多少"} {
-		if got, _ := feedbackQuestion(q, history); got != q {
+		if modelTurn(q, history, nil, nil).Question.Content != q {
 			t.Fatal("overwrote new question")
 		}
 	}
@@ -70,7 +70,7 @@ func TestPartialAnswerAfterInvalidCitationAndModelBudget(t *testing.T) {
 				t.Fatal(last)
 			}
 			return invoke("bad", submitAnswer, `{"issues":[
-              {"topic":"labor","status":"answered","text":"不要展示错误内容","citation_ids":["h"]},
+              {"topic":"labor","status":"answered","text":"不要展示错误内容","citation_ids":["missing"]},
               {"topic":"injury","status":"answered","text":"伤情鉴定","citation_ids":["h"]}
             ]}`), nil
 		case 4:
@@ -87,10 +87,10 @@ func TestPartialAnswerAfterInvalidCitationAndModelBudget(t *testing.T) {
 	if code != status.OK || r.StopReason != status.ModelBudget || r.Status != status.Answered {
 		t.Fatal(r)
 	}
-	if len(r.Issues) != 2 || r.Issues[0].Topic != "injury" || r.Issues[1].Status != status.InsufficientEvidence {
+	if len(r.Issues) != 2 || r.Issues[1].Topic != "injury" || r.Issues[0].Status != status.InsufficientEvidence {
 		t.Fatal(r)
 	}
-	if len(r.Citations) != 1 || r.Citations[0].SourceURL == "" || strings.Contains(r.Issues[1].Text, "错误内容") {
+	if len(r.Citations) != 1 || r.Citations[0].SourceURL == "" || strings.Contains(r.Issues[0].Text, "错误内容") {
 		t.Fatal(r)
 	}
 }
@@ -115,7 +115,7 @@ func TestEarlyAbstentionRetriesSearch(t *testing.T) {
 		}
 	})
 	r, _ := New(model, &corpusFixture{}, agent.DefaultLimits(), nil).Run(t.Context(), Input{Message: wageJourney[0]}, nil)
-	if calls != 4 || r.Status != status.Answered || len(r.Issues) != 1 {
+	if calls != 4 || r.Status != status.Answered || len(r.Issues) != 3 {
 		t.Fatal(calls, r)
 	}
 }

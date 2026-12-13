@@ -1,7 +1,6 @@
 package corpus
 
 import (
-	"reflect"
 	"testing"
 
 	"LawQuery/internal/dao/vector"
@@ -31,17 +30,10 @@ func TestHybridRankAndScope(t *testing.T) {
 }
 
 func TestRelatedRules(t *testing.T) {
-	cases := map[string][]string{"管辖": {"13", "21"}, "不服终局裁决": {"47", "48", "49", "50"}, "劳动仲裁费用": {"53"}, "劳动仲裁多久": {"43"}}
-	for q, want := range cases {
-		var got []string
-		for _, r := range linksFor(Query{Keyword: q, Topics: []string{"labor"}}, nil) {
-			got = append(got, r.article)
-		}
-		if !reflect.DeepEqual(got, want) {
-			t.Errorf("%s: %v", q, got)
-		}
+	if len(linksFor([]Citation{{DocumentType: DocumentStatute, Excerpt: "劳动仲裁费用、管辖、时效"}})) != 0 {
+		t.Fatal("injected unrelated articles")
 	}
-	links := linksFor(Query{}, []Citation{{Title: "示例法", Excerpt: "本法第四十七条规定", DocumentType: DocumentStatute}})
+	links := linksFor([]Citation{{Title: "示例法", Excerpt: "本法第四十七条规定", DocumentType: DocumentStatute}})
 	if len(links) != 1 || links[0].article != "47" {
 		t.Fatal(links)
 	}
