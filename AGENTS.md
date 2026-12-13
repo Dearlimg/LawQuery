@@ -19,6 +19,8 @@ LawQuery 是面向中国大陆通用法律检索与咨询的毕业设计。Go/Gi
 
 ## Bad case
 
+- 2026-12-13：欠薪 → 你的回答可信不 → 如果讨薪被老板打了，怎么办 → 我要的是建议。预算中断曾只剩候选，建议追问跑回欠薪并列出无关费用。复核上轮核心说法，建议围绕最近实质问题，失效引用与独立通过校验的结论隔离。草稿仅保留在当前页面的折叠区。回归见 TestFeedbackStaysWithLatestQuestionAfterRetrievalOnly、TestPartialAnswerAfterInvalidCitationAndModelBudget、TestBudgetForReviewWithThreeSearches、TestEarlyAbstentionRetriesSearch。真模型重复提问成功率待验。
+
 - 2026-12-13：欠薪咨询多个结论被拼成一段，每次检索最多五条且终态仍显示“待核对”。按争点分段并关联引用角标，检索记录按终态 ID 标记引用。混合召回按相关信号扩展，完整送达的原文才能引用。回归见 TestAdaptiveResults、TestWageSpecificClaimsNeedDirectSupport、TestLongEvidenceBatchDeliversWholeArticlesOnly。桌面和手机模拟回放通过，真模型待验。
 
 - 2026-12-12：普通咨询被自动补入整条法规，正文出现多个“解答”。咨询按主题连贯展示，原文点击查看，查原文模式保留直接展示。回归见 TestFeeTurnPreservesVerifiedRuleOnly 和工作区多引用浮层，真模型待验。

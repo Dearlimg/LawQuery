@@ -206,6 +206,20 @@ func (s *runState) cleanAnswer(a *submittedAnswer) {
 		kept = append(kept, issue)
 	}
 	a.Issues = kept
+	if slices.Contains(s.topics, "injury") {
+		slices.SortStableFunc(a.Issues, func(left, right Issue) int {
+			if left.Topic == right.Topic {
+				return 0
+			}
+			if left.Topic == "injury" {
+				return -1
+			}
+			if right.Topic == "injury" {
+				return 1
+			}
+			return 0
+		})
+	}
 	s.clarifyLocation(a)
 	if len(a.Issues) == 0 {
 		a.Issues = []Issue{{Status: status.InsufficientEvidence, Text: s.missing("law"), CitationIDs: []string{}}}

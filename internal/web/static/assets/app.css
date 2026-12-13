@@ -810,3 +810,12 @@ textarea::placeholder, input::placeholder { color: var(--soft); opacity: 1; }
 }
 .citation-marker:is(:hover, :focus-visible) { background: var(--accent); color: white; }
 .issue-text strong { color: var(--accent); font-weight: 600; }
+
+.draft-history { color: var(--soft); }
+.draft-warning { font-size: .85rem; font-weight: 600; color: var(--ink); }
+.draft-version {
+  border-inline-start: 2px solid var(--line-strong);
+  margin-block: var(--space-3);
+  padding-inline-start: var(--space-4);
+}
+.draft-version .response-text { font-size: .94rem; white-space: pre-wrap; color: inherit; }

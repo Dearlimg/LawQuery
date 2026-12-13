@@ -233,10 +233,10 @@ func (s *Service) run(ctx context.Context, input Input, history []Turn, progress
 	}
 
 	stage := ProgressSearching
-	calculationFacts := currentCalculationFacts(input.Message)
+	calculationFacts := currentCalculationFacts(question)
 	turn := modelTurn(question, prior, prepared.Facts, calculationFacts)
 	if state.rephrasing {
-		turn.System = append(turn.System, agent.Message{Role: agent.RoleSystem, Content: "用户要求重新核对并用大白话回答原问题。本轮重新查证，先用短句说能怎么做，保留必要条件，别照抄法条。不要扩展到没问的费用、地址、电话等，也不要把这些列为依据不足。"})
+		feedbackContext(&turn, input.Message, history)
 	}
 	if hint := state.proceduralHint(); hint != "" {
 		turn.System = append(turn.System, agent.Message{Role: agent.RoleSystem, Content: hint})
@@ -244,7 +244,12 @@ func (s *Service) run(ctx context.Context, input Input, history []Turn, progress
 	for _, fact := range calculationFacts {
 		state.mathFacts[fact.ID] = fact
 	}
+	toolCount := 0
 	observeFn := func(event agent.Event) {
+		if event.Kind == agent.EventToolStart {
+			toolCount++
+			state.firstTool = toolCount == 1
+		}
 		logEvent(event)
 		if bridge != nil {
 			bridge.onEvent(event)
@@ -285,12 +290,20 @@ func (s *Service) run(ctx context.Context, input Input, history []Turn, progress
 		return result, status.OK
 	}
 
+	budgetStop := run.StopReason == status.ModelBudget || run.StopReason == status.TokenBudget ||
+		run.StopReason == status.ToolBudget
+	if len(state.partial) > 0 && (budgetStop || run.StopReason == status.TerminalRejected) {
+		result.Issues = state.partial
+		result.Citations = state.cited(result.Issues)
+		result.Status = status.Answered
+		return result, status.OK
+	}
 	result.Citations = state.evidence()
 	if run.StopReason == status.UserCancelled {
 		return result.AsCancelled(), status.OK
 	}
 	if len(result.Citations) > 0 {
-		return issue(result, status.RetrievalOnly, "已找到可核对的资料。本轮尚未形成有依据的结论。"), status.OK
+		return issue(result, status.RetrievalOnly, incompleteMessage(run.StopReason)), status.OK
 	}
 	switch run.StopReason {
 	case status.QuotaExhausted:
@@ -300,8 +313,23 @@ func (s *Service) run(ctx context.Context, input Input, history []Turn, progress
 		return issue(result, status.ServiceUnavailable, "本轮咨询超时，请缩小问题范围后重试。"), status.ConsultationTimeout
 	case status.ModelError, status.InvalidModelOutput:
 		return issue(result, status.ServiceUnavailable, "模型暂时无法完成本轮咨询，请重试。"), status.ModelUnavailable
+	case status.TokenBudget, status.ModelBudget, status.ToolBudget, status.TerminalRejected:
+		return issue(result, status.ServiceUnavailable, incompleteMessage(run.StopReason)), status.OK
 	default:
 		return issue(result, status.InsufficientEvidence, "本轮未取得足够依据。可补充时间、地区或具体争议，或切换到查原文。"), status.OK
+	}
+}
+
+func incompleteMessage(reason status.Code) string {
+	switch reason {
+	case status.Timeout:
+		return "已找到资料，但核对超时。请重试。"
+	case status.TokenBudget, status.ModelBudget, status.ToolBudget:
+		return "本轮达到处理上限，未能完成核对。可以重试，或先问最急的一件事。"
+	case status.TerminalRejected:
+		return "本轮答复未通过校验，暂时无法确认结论。请重试。"
+	default:
+		return "已找到资料，但答复生成中断。请重试。"
 	}
 }
 
@@ -360,7 +388,11 @@ func (s *Service) observe(runID string) func(agent.Event) {
 		return func(agent.Event) {}
 	}
 	return func(event agent.Event) {
-		s.logger.Info("consultation agent", "run_id", runID, "stage", event.Kind, "code", event.Code,
+		tool := event.Tool
+		if event.Code == status.UnknownTool || event.Kind != agent.EventTool {
+			tool = ""
+		}
+		s.logger.Info("consultation agent", "run_id", runID, "stage", event.Kind, "tool", tool, "code", event.Code,
 			"duration_ms", event.Duration.Milliseconds(), "tokens", event.Tokens)
 	}
 }

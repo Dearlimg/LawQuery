@@ -427,11 +427,12 @@ function issueBody(text) {
   return body;
 }
 
-function renderIssue(issue) {
+function renderIssue(issue, topicLabel) {
   const item = element('section', 'issue');
   item.dataset.status = issue.status || '';
   if (issue.status && !['answered', 'source_lookup', 'needs_clarification'].includes(issue.status)) {
-    item.append(element('h3', 'issue-title', issueLabels.get(issue.status) || '处理结果'));
+    const label = issueLabels.get(issue.status) || '处理结果';
+    item.append(element('h3', 'issue-title', topicLabel ? topicLabel + ' · ' + label : label));
   }
   if (issue.text) item.append(issueBody(issue.text));
   return item;
@@ -489,6 +490,7 @@ function renderResult(turn, result, research) {
     if (citation.id && !cards.has(citation.id)) cards.set(citation.id, citationCard(citation, cards.size + 1, numbered));
   }
   const topicLabels = new Map([['injury', '人身伤害'], ['labor', '劳动争议'], ['rental', '租赁'], ['contract', '合同'], ['family','婚姻家庭'], ['inheritance','继承'], ['property','物权'], ['personality','人格权'], ['civil_general','民法总则'], ['tort','侵权责任']]);
+  const mixed = new Set(issues.map(i => i.topic).filter(Boolean)).size > 1;
   const answers = issues.filter(i => i.status === 'answered' && i.text);
   const groups = new Map();
   for (const issue of answers) {
@@ -498,7 +500,7 @@ function renderResult(turn, result, research) {
   }
   const cited = new Set();
   for (const [topic, entries] of groups) {
-    if (groups.size > 1 && topicLabels.has(topic)) body.append(element('h3', '', topicLabels.get(topic)));
+    if (mixed && topicLabels.has(topic)) body.append(element('h3', '', topicLabels.get(topic)));
     for (const issue of entries) {
       const paragraph = issueBody(issue.text.trim());
       const end = paragraph.querySelectorAll('p, li, h4');
@@ -515,7 +517,7 @@ function renderResult(turn, result, research) {
   for (const issue of issues) {
     if (issue.status === 'answered') continue;
     if (issue.status === 'needs_clarification' && issue.text) body.append(issueBody(issue.text));
-    else body.append(renderIssue(issue));
+    else body.append(renderIssue(issue, mixed && topicLabels.get(issue.topic)));
   }
   if (!body.childElementCount) {
     body.append(element('p', 'response-text', issueLabels.get(result.status) || '本次请求未返回可显示的结果。'));
@@ -642,6 +644,8 @@ class StreamView {
     this.usedParts = false;
     this.queries = new Map();
     this.answers = new Map();
+    this.liveStep = false;
+    this.draftHistory = [];
     this.pending = new Map();
     this.frame = 0;
 
@@ -661,6 +665,13 @@ class StreamView {
     this.lastID = id;
     this.usedParts = true;
     switch (part.type) {
+      case 'start-step':
+        this.liveStep = true;
+        break;
+      case 'finish-step':
+        this.saveDraft();
+        this.liveStep = false;
+        break;
       case 'status':
         if (part.stage === 'safety' && part.label) {
           if (!this.safety) {
@@ -743,6 +754,29 @@ class StreamView {
     }
     this.pending.clear();
     maybeScroll();
+  }
+
+  saveDraft() {
+    if (!this.liveStep) return;
+    this.flush();
+    const text = [...this.answers].sort(([a], [b]) => a - b)
+      .map(([, node]) => node.data.trim()).filter(Boolean).join('\n\n');
+    if (text && this.draftHistory.at(-1) !== text) this.draftHistory.push(text);
+  }
+
+  showDraftHistory() {
+    if (!this.draftHistory.length) return;
+    const details = element('details', 'research-details draft-history');
+    const summary = element('summary');
+    summary.append(icon('chevron'), document.createTextNode('生成草稿 · ' + this.draftHistory.length + ' 版'));
+    details.append(summary, element('p', 'draft-warning', '草稿可能包含错误或已删除的推断，仅供对照。请以最终答复和引用原文为准。'));
+    for (const [index, text] of this.draftHistory.entries()) {
+      const draft = element('div', 'draft-version');
+      if (this.draftHistory.length > 1) draft.append(element('small', '', '草稿 ' + (index + 1)));
+      draft.append(element('p', 'response-text', text));
+      details.append(draft);
+    }
+    this.turn.content.append(details);
   }
 
   resetDrafts() {
@@ -1140,6 +1174,7 @@ async function finishRequest(request, view, code, data) {
   if (resultAvailable(data)) {
     const researchFocus = view.research.contains(document.activeElement);
     renderResult(turn, data, view.research);
+    if (!isCancelled(data) && !request.cancelling) view.showDraftHistory();
     if (researchFocus) view.research.querySelector('summary').focus({ preventScroll: true });
     maybeScroll();
     if (workspaceSession && !accountMode) {
@@ -1157,7 +1192,7 @@ async function finishRequest(request, view, code, data) {
       const settled = await Promise.allSettled(refresh);
       if (settled.some((result) => result.status === 'rejected')) showNotice('暂时无法刷新账户记录。');
     }
-    if (code !== codes.ok || isCancelled(data)) appendRetry(request);
+    if (code !== codes.ok || isCancelled(data) || ['retrieval_only', 'service_unavailable'].includes(data.status)) appendRetry(request);
     announce(isCancelled(data) ? '已停止本次请求。' : '本次结果已返回。');
     return;
   }

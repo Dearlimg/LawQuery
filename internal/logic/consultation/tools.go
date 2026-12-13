@@ -29,6 +29,8 @@ const (
 
 type runState struct {
 	rephrasing, retriedAnswer bool
+	partial                   []Issue
+	firstTool                 bool
 	web                       *officialweb.Client
 	links                     []officialweb.Reference
 	question, regionContext   string
@@ -159,10 +161,12 @@ func (s *runState) search(ctx context.Context, args json.RawMessage) (json.RawMe
 	if focus := s.focus(); focus != "" && !strings.Contains(keyword, focus) && len([]rune(keyword)) <= maxSearchRunes-5 {
 		keyword += " 劳动" + focus
 	}
-	if s.focus() == "" && includes(s.question, "拖欠工资", "欠薪") && includes(s.question, "怎么办", "怎么处理", "如何处理") && len([]rune(keyword)) < maxSearchRunes-8 {
+	queryKey := input.ApplicableDate + "\n" + keyword
+	wageOverview := s.focus() == "" && includes(s.question, "拖欠工资", "欠薪") &&
+		includes(s.question, "怎么办", "怎么处理", "如何处理")
+	if wageOverview && len(s.byQuery) == 0 && len([]rune(keyword)) < maxSearchRunes-8 {
 		keyword += " 拖欠工资处理"
 	}
-	queryKey := input.ApplicableDate + "\n" + keyword
 	started := time.Now()
 	queryID := ""
 	if s.emit != nil && s.emit.Enabled() {
@@ -232,6 +236,15 @@ func (s *runState) searchTopics(keyword string) []string {
 	})
 }
 
+// Keep audit metadata in byID for the client. The model needs topic, identity
+// and the complete text, not URLs, version identifiers or byte offsets.
+func modelEvidence(doc corpus.Citation) candidate {
+	return candidate{
+		ID: doc.ID, Title: doc.Title, Article: doc.Article, Topic: doc.Topic,
+		DocumentType: doc.DocumentType, Excerpt: doc.Excerpt,
+	}
+}
+
 func (s *runState) get(_ context.Context, args json.RawMessage) (json.RawMessage, error) {
 	var input struct {
 		ID  string
@@ -251,7 +264,7 @@ func (s *runState) get(_ context.Context, args json.RawMessage) (json.RawMessage
 			if !exists {
 				return nil, agent.Rejection{Code: status.InvalidCitation}
 			}
-			raw, err := json.Marshal(doc)
+			raw, err := json.Marshal(modelEvidence(doc))
 			if err != nil {
 				return nil, err
 			}
@@ -269,7 +282,7 @@ func (s *runState) get(_ context.Context, args json.RawMessage) (json.RawMessage
 	if !ok {
 		return nil, agent.Rejection{Code: status.InvalidCitation}
 	}
-	return json.Marshal(evidence)
+	return json.Marshal(modelEvidence(evidence))
 }
 
 func (s *runState) markRead(result json.RawMessage) {
@@ -290,6 +303,40 @@ type submittedAnswer struct {
 	Issues []Issue `json:"issues"`
 }
 
+func (s *runState) citationProblem(item Issue) string {
+	hasStatute := false
+	for _, id := range item.CitationIDs {
+		if !s.read[id] {
+			return "引用未读或不存在。"
+		}
+		if item.Topic != "" && s.byID[id].Topic != item.Topic {
+			return "引用与争点主题不符。"
+		}
+		hasStatute = hasStatute || s.byID[id].DocumentType == corpus.DocumentStatute
+	}
+	if !hasStatute {
+		return "answered 需要直接相关的已读法条。"
+	}
+	return ""
+}
+
+func (s *runState) correction(problem string) agent.Rejection {
+	ids := []string{}
+	for _, id := range s.order {
+		doc := s.byID[id]
+		if s.read[id] && doc.DocumentType == corpus.DocumentStatute {
+			ids = append(ids, doc.Topic+"/"+id)
+		}
+	}
+	hint := problem + "仅用直接支持结论的同主题已读法条，缺依据的争点填 insufficient_evidence。"
+	if len(ids) > 0 {
+		hint += "请直接重新提交。已读 topic/id：" + strings.Join(ids, "、")
+	} else {
+		hint += "请先用 get_evidence 读取相关候选。"
+	}
+	return agent.Rejection{Code: status.InvalidCitation, Hint: hint}
+}
+
 func (s *runState) submit(_ context.Context, args json.RawMessage) (json.RawMessage, error) {
 	var input struct {
 		Issues []struct {
@@ -302,6 +349,8 @@ func (s *runState) submit(_ context.Context, args json.RawMessage) (json.RawMess
 	if err := json.Unmarshal(args, &input); err != nil || len(input.Issues) == 0 || len(input.Issues) > maxIssues {
 		return nil, agent.Rejection{Code: status.InvalidArguments}
 	}
+	s.partial = []Issue{}
+	var problem string
 	answer := submittedAnswer{Issues: make([]Issue, 0, len(input.Issues))}
 	issueIDs := make(map[string]bool)
 	covered := make(map[string]bool)
@@ -319,36 +368,22 @@ func (s *runState) submit(_ context.Context, args json.RawMessage) (json.RawMess
 			}
 			issueIDs[submitted.IssueID] = true
 		}
-		hasStatute := false
 		if item.Status != status.Answered {
 			item.CitationIDs = []string{}
 		}
 		if len(item.CitationIDs) > maxCitations {
 			return nil, agent.Rejection{Code: status.InvalidArguments}
 		}
-		for _, id := range item.CitationIDs {
-			if !s.read[id] {
-				return nil, agent.Rejection{
-					Code: status.InvalidCitation,
-					Hint: "请先用 get_evidence 读取本轮候选，或将缺证据的争点标为 insufficient_evidence。",
-				}
-			}
-			if item.Topic != "" && s.byID[id].Topic != item.Topic {
-				return nil, agent.Rejection{
-					Code: status.InvalidCitation,
-					Hint: "引用与争点主题不符。按候选 topic 分开引用，缺少对应依据时提交 insufficient_evidence。",
-				}
-			}
-			hasStatute = hasStatute || s.byID[id].DocumentType == corpus.DocumentStatute
-		}
 		item.Text = redact(strings.TrimSpace(item.Text))
 		switch item.Status {
 		case status.Answered:
-			if !hasStatute {
-				return nil, agent.Rejection{
-					Code: status.InvalidCitation,
-					Hint: "answered 需要本轮已读的直接相关法条，案例和问答仅作辅助。",
-				}
+			if reason := s.citationProblem(item); reason != "" {
+				problem = reason
+				answer.Issues = append(answer.Issues, Issue{
+					Topic: item.Topic, Status: status.InsufficientEvidence, CitationIDs: []string{},
+					Text: "这一部分的引用未通过核对，暂时无法确认。",
+				})
+				continue
 			}
 			if gap := s.unsupported(item); gap != "" {
 				if gap == "unrelated" {
@@ -390,6 +425,29 @@ func (s *runState) submit(_ context.Context, args json.RawMessage) (json.RawMess
 		return nil, agent.Rejection{
 			Code: status.InvalidArguments,
 			Hint: "请分别提交以下主题的处理结果，缺证据的主题也要给出状态：" + strings.Join(s.topics, "、"),
+		}
+	}
+	if problem != "" {
+		// Retry the entire submission first. Only independently validated issues
+		// can survive a failed correction, never text from the invalid issue.
+		s.cleanAnswer(&answer)
+		if overallStatus(answer.Issues) == status.Answered {
+			s.partial = answer.Issues
+		}
+		return nil, s.correction(problem)
+	}
+	if !s.retriedAnswer && len(s.topics) > 0 && !slices.ContainsFunc(answer.Issues, func(i Issue) bool {
+		return i.Status != status.InsufficientEvidence
+	}) {
+		switch {
+		case s.firstTool:
+			s.retriedAnswer = true
+			return nil, agent.Rejection{Code: status.InvalidArguments, Hint: "本轮尚未检索。请先检索核心问题并读取相关原文，再判断是否缺少依据。"}
+		case len(s.read) == 0 && slices.ContainsFunc(s.order, func(id string) bool {
+			return s.byID[id].DocumentType == corpus.DocumentStatute
+		}):
+			s.retriedAnswer = true
+			return nil, agent.Rejection{Code: status.InvalidArguments, Hint: "只有预览，尚未读取法条。请用 get_evidence 查阅直接相关候选。没有匹配的条文时保留依据不足。"}
 		}
 	}
 	if s.focus() == "费用" && len(answer.Issues) < maxIssues {

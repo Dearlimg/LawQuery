@@ -66,11 +66,16 @@ func (s *runState) markExcerpts(raw json.RawMessage) {
 }
 
 func (s *runState) staleIssue(item Issue) bool {
+	if item.Status == status.InsufficientEvidence && !feeIntent.MatchString(s.question) &&
+		!charge.MatchString(s.question) && !includes(s.question, "法律援助", "律师", "复印", "邮寄", "交通费") {
+		for _, gap := range []string{"inspection_fee", "other_costs", "court_fee", "legal_aid"} {
+			if item.Text == s.missing(gap) {
+				return true
+			}
+		}
+	}
 	if (s.rephrasing || includes(s.question, "欠薪", "拖欠工资")) && item.Status == status.InsufficientEvidence {
 		if item.Text == s.missing("location") && !placeIntent.MatchString(s.question) && !includes(s.question, "地址", "联系", "哪里") {
-			return true
-		}
-		if item.Text == s.missing("inspection_fee") && !feeIntent.MatchString(s.question) && !charge.MatchString(s.question) {
 			return true
 		}
 	}
