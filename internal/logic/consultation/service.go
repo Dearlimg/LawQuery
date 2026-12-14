@@ -29,22 +29,24 @@ type Issue struct {
 }
 
 type Result struct {
-	note           string
-	Process        *Process                `json:"process,omitempty"`
-	WebReferences  []officialweb.Reference `json:"web_references,omitempty"`
-	SafetyNotice   string                  `json:"safety_notice,omitempty"`
-	RunID          string                  `json:"run_id"`
-	ConversationID string                  `json:"conversation_id"`
-	Route          Route                   `json:"route"`
-	Status         status.Code             `json:"status"`
-	StopReason     status.Code             `json:"stop_reason,omitempty"`
-	VerifiedOn     *string                 `json:"verified_on"`
-	SnapshotID     *string                 `json:"corpus_release_id"`
-	Issues         []Issue                 `json:"issues"`
-	Citations      []corpus.Citation       `json:"citations"`
+	note             string
+	MemorySuggestion *MemorySuggestion       `json:"memory_suggestion,omitempty"`
+	Process          *Process                `json:"process,omitempty"`
+	WebReferences    []officialweb.Reference `json:"web_references,omitempty"`
+	SafetyNotice     string                  `json:"safety_notice,omitempty"`
+	RunID            string                  `json:"run_id"`
+	ConversationID   string                  `json:"conversation_id"`
+	Route            Route                   `json:"route"`
+	Status           status.Code             `json:"status"`
+	StopReason       status.Code             `json:"stop_reason,omitempty"`
+	VerifiedOn       *string                 `json:"verified_on"`
+	SnapshotID       *string                 `json:"corpus_release_id"`
+	Issues           []Issue                 `json:"issues"`
+	Citations        []corpus.Citation       `json:"citations"`
 }
 
 func (r Result) AsCancelled() Result {
+	r.MemorySuggestion = nil
 	r.StopReason = status.UserCancelled
 	return issue(r, status.Cancelled, "本轮咨询已停止。")
 }
@@ -62,11 +64,13 @@ type Fact struct {
 }
 
 type PreparedRun struct {
-	ID       string
-	Snapshot corpus.Snapshot
-	PinError error
-	Pinned   bool
-	Facts    []Fact
+	ID          string
+	Snapshot    corpus.Snapshot
+	PinError    error
+	Pinned      bool
+	Facts       []Fact
+	SignedIn    bool
+	Preferences []Preference
 }
 
 type preparedRunKey struct{}
@@ -229,6 +233,7 @@ func (s *Service) run(ctx context.Context, input Input, history []Turn, progress
 	state.audit = &validationAudit{logger: s.logger, runID: result.RunID, phase: "draft"}
 	defer func() { state.audit.finish(result.Issues, len(result.Citations)) }()
 	state.question = question
+	state.signedIn = prepared.SignedIn
 
 	state.web = s.web
 	if s.reviewEnabled {
@@ -260,6 +265,9 @@ func (s *Service) run(ctx context.Context, input Input, history []Turn, progress
 	calculationFacts := currentCalculationFacts(question)
 	turn := modelTurn(question, prior, prepared.Facts, calculationFacts)
 	matter.bind(&turn)
+	if prepared.SignedIn {
+		bindPreferences(&turn, prepared.Preferences)
+	}
 	if state.feedback != nil {
 		turn.Reserve = state.feedback.reserve
 	}
@@ -334,6 +342,9 @@ func (s *Service) run(ctx context.Context, input Input, history []Turn, progress
 			return stopped(result, ctx.Err())
 		}
 		result.Status = overallStatus(answer.Issues)
+		if prepared.SignedIn {
+			result.MemorySuggestion = checkedSuggestion(question, answer.MemorySuggestion, prepared.Preferences)
+		}
 		return result, status.OK
 	}
 	result.Citations = state.evidence()

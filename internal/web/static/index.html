@@ -81,7 +81,7 @@
 
     <div class="sidebar-footer">
       <button id="open-memories" class="nav-button" type="button" hidden>
-        <svg class="icon" aria-hidden="true"><use href="#icon-book"/></svg>事项记忆
+        <svg class="icon" aria-hidden="true"><use href="#icon-book"/></svg>长期记忆
       </button>
       <button class="nav-button privacy-button" data-open-privacy type="button">
         <svg class="icon" aria-hidden="true"><use href="#icon-info"/></svg>隐私与使用说明
@@ -178,18 +178,26 @@
 
   <dialog id="memory-dialog" class="dialog" aria-labelledby="memory-title">
     <div class="dialog-heading">
-      <h2 id="memory-title">事项记忆</h2>
-      <form method="dialog"><button class="icon-button" aria-label="关闭事项记忆"><svg class="icon" aria-hidden="true"><use href="#icon-close"/></svg></button></form>
+      <h2 id="memory-title">长期记忆</h2>
+      <form method="dialog"><button class="icon-button" aria-label="关闭长期记忆"><svg class="icon" aria-hidden="true"><use href="#icon-close"/></svg></button></form>
     </div>
     <p id="memory-feedback" role="status"></p>
     <div id="memory-proposal" hidden></div>
-    <ul id="memory-list" class="memory-list"></ul>
+    <h3>账号偏好</h3>
+    <p>所有咨询都可使用，每类保留一条。请只保存回答方式，避免写入案情或个人信息。</p>
+    <ul id="preference-list" class="memory-list"></ul>
+    <section id="matter-memories">
+      <h3>当前事项</h3>
+      <p>仅用于本次咨询。可从提问下方选择要记住的原话。</p>
+      <ul id="memory-list" class="memory-list"></ul>
+    </section>
+    <p>删除来源会话会一并删除由它保存的记忆。单独删除记忆会保留原对话。</p>
   </dialog>
 
   <dialog id="clear-dialog" class="dialog" aria-labelledby="clear-title">
     <form method="dialog">
       <h2 id="clear-title">删除当前会话？</h2>
-      <p>仅删除这次咨询的记录和上下文，其他会话会保留。</p>
+      <p>这次咨询的记录、事项记忆和从这里保存的账号偏好都会删除。其他会话会保留。</p>
       <div class="dialog-actions">
         <button class="secondary-button" value="cancel" autofocus>取消</button>
         <button class="submit-button destructive-button" value="confirm">确认删除</button>
@@ -201,7 +209,7 @@
     <form method="dialog">
       <h2 id="privacy-title">隐私与使用说明</h2>
       <p>请在提交前隐去姓名、证件号码、联系方式和完整住址。咨询模式可能使用第三方模型处理问题和相关会话内容。查询官方网页时，仅使用预设的事项与地区，可能通过第三方搜索服务获取链接。联网参考单独列出，未纳入审核快照。法条原文查询会按名称、条号和适用日期检索。</p>
-      <p>咨询记录会保存处理步骤、用时、来源和工具结果摘要。检索词仅在当前页面显示，模型内部推理不展示。</p>
+      <p>登录后，确认保存的账号偏好会随其他咨询发送给模型。事项记忆只在来源会话中使用。可在「长期记忆」中修改或删除。咨询记录会保存处理步骤、用时、来源和工具结果摘要。检索词仅在当前页面显示，模型内部推理不展示。</p>
       <p>回答用于了解法律信息和核对出处。处理涉及具体争议时，请结合事实与适用版本判断。</p>
       <div class="dialog-actions"><button class="submit-button" autofocus>关闭</button></div>
     </form>

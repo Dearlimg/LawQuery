@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
-	"strconv"
 	"time"
 
 	"LawQuery/internal/dao/corpus"
@@ -158,13 +157,14 @@ func (h *workspaceHTTP) execute(
 	if input.Mode == consultation.RouteAgent {
 		history = consultation.RestoreHistory(admission.View.Facts, history)
 		if who.UserID != 0 {
-			convID, _ := strconv.ParseInt(admission.Run.ConversationID, 10, 64)
-			memoryFacts, err := h.memories.loadContext(ctx, who.UserID, convID)
+			err := h.memories.loadContext(
+				ctx,
+				who.UserID,
+				admission.Run.ConversationID,
+				&prepared,
+			)
 			if err != nil {
 				return workspace.Outcome{Code: status.Unavailable, Result: result}
-			}
-			for _, item := range memoryFacts {
-				prepared.Facts = append(prepared.Facts, consultation.Fact{MessageID: item.MessageID, Text: item.Text})
 			}
 		}
 	}

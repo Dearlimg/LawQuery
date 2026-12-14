@@ -550,7 +550,7 @@ paths:
   /api/v1/memory-proposals:
     post:
       operationId: proposeMemory
-      description: Create a proposal from an owned user message. Proposals expire after ten minutes.
+      description: Preview an excerpt of a completed agent consultation owned by this account. The proposal binds its scope, text and any previous preference revision for ten minutes.
       security:
         - identitySession: []
           csrfToken: []
@@ -568,7 +568,7 @@ paths:
                 allOf:
                   - $ref: '#/components/schemas/Envelope'
                   - properties:
-                      data: {$ref: '#/components/schemas/MemoryItem'}
+                      data: {$ref: '#/components/schemas/MemoryPreview'}
         '400':
           $ref: '#/components/responses/InvalidInput'
         '404':
@@ -580,11 +580,14 @@ paths:
   /api/v1/memories:
     get:
       operationId: listMemories
-      description: List up to 100 confirmed memory items owned by the signed-in account.
+      description: List up to 100 active items by most recent update. A conversation_id restricts the list to that conversation and cannot be combined with account scope.
       security:
         - identitySession: []
       parameters:
         - $ref: '#/components/parameters/ConversationFilter'
+        - name: scope
+          in: query
+          schema: {$ref: '#/components/schemas/MemoryScope'}
       responses:
         '200':
           description: Request completed (ok).
@@ -603,7 +606,7 @@ paths:
           $ref: '#/components/responses/DependencyUnavailable'
     post:
       operationId: confirmMemory
-      description: Confirm a proposal. Repeating confirmation returns the existing active item.
+      description: Confirm a proposal. An account preference replaces only the previewed revision of the same kind. Repeating confirmation returns the existing active item.
       security:
         - identitySession: []
           csrfToken: []
@@ -626,6 +629,8 @@ paths:
           $ref: '#/components/responses/InvalidInput'
         '404':
           $ref: '#/components/responses/ResourceMissing'
+        '409':
+          $ref: '#/components/responses/RevisionConflict'
         '403':
           $ref: '#/components/responses/Forbidden'
         '503':
@@ -633,7 +638,7 @@ paths:
   /api/v1/memories/{id}:
     patch:
       operationId: patchMemory
-      description: Update memory text at the supplied revision.
+      description: Update text at the supplied revision without changing scope or kind. Account preferences allow up to 120 characters.
       security:
         - identitySession: []
           csrfToken: []
@@ -856,12 +861,34 @@ components:
               id: {$ref: '#/components/schemas/NumericID'}
               title: {type: string}
         next_before: {$ref: '#/components/schemas/NumericID'}
+    MemoryScope:
+      enum: [conversation, account]
+    MemoryKind:
+      enum: [fact, language, tone, detail, structure]
+    MemoryPreview:
+      allOf:
+        - {$ref: '#/components/schemas/MemoryItem'}
+        - type: object
+          properties:
+            previous: {$ref: '#/components/schemas/MemoryItem'}
     ProposalInput:
       type: object
       required: [conversation_id, message_id]
       properties:
         conversation_id: {$ref: '#/components/schemas/NumericID'}
         message_id: {$ref: '#/components/schemas/NumericID'}
+        scope: {enum: [conversation, account], default: conversation}
+        kind: {$ref: '#/components/schemas/MemoryKind'}
+        text: {type: string, description: A contiguous excerpt. Conversation facts default to the entire redacted message.}
+      if:
+        required: [scope]
+        properties:
+          scope: {const: account}
+      then:
+        required: [kind, text]
+        properties:
+          kind: {enum: [language, tone, detail, structure]}
+          text: {type: string, minLength: 1, maxLength: 120}
     ConfirmationInput:
       type: object
       required: [proposal_id]
@@ -881,8 +908,10 @@ components:
             text: {type: string, minLength: 1, maxLength: 1000}
     MemoryItem:
       type: object
-      required: [id, conversation_id, message_id, text, revision]
+      required: [id, conversation_id, message_id, text, revision, scope, kind]
       properties:
+        scope: {$ref: '#/components/schemas/MemoryScope'}
+        kind: {$ref: '#/components/schemas/MemoryKind'}
         id: {type: string, description: Proposal token for a proposal or decimal ID for a confirmed item.}
         conversation_id: {$ref: '#/components/schemas/NumericID'}
         message_id: {$ref: '#/components/schemas/NumericID'}
@@ -1014,6 +1043,14 @@ components:
               url: {type: string, format: uri}
               checked_at: {type: string, format: date-time}
               excerpt: {type: string}
+        memory_suggestion:
+          type: object
+          description: Optional excerpt from this signed-in user's message. No memory is saved until preview and confirmation.
+          required: [scope, kind, quote]
+          properties:
+            scope: {$ref: '#/components/schemas/MemoryScope'}
+            kind: {$ref: '#/components/schemas/MemoryKind'}
+            quote: {type: string, minLength: 1, maxLength: 120}
         safety_notice: {type: string, description: General safety guidance shown separately from legal findings.}
         issues:
           type: array

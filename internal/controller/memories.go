@@ -19,19 +19,21 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
+const (
+	memoryProposalTTL     = 10 * time.Minute
+	maxMemoryRunes        = 1000
+	memoryPageSize        = 100
+	factRecallLimit       = 12
+	preferenceRecallLimit = 4
+)
+
 type memories struct {
 	db    *sql.DB
 	redis *redis.Client
 	auth  *identities
 }
 
-type memoryItem struct {
-	ID             string `json:"id"`
-	ConversationID string `json:"conversation_id"`
-	MessageID      string `json:"message_id"`
-	Text           string `json:"text"`
-	Revision       int64  `json:"revision"`
-}
+type memoryItem = workspace.MemoryItem
 
 func newMemories(db *sql.DB, client *redis.Client, auth *identities) *memories {
 	return &memories{db: db, redis: client, auth: auth}
@@ -57,6 +59,7 @@ func (m *memories) handle(next func(*gin.Context, int64)) gin.HandlerFunc {
 			return
 		}
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 8192)
+		c.Header("Cache-Control", "no-store")
 		next(c, who.UserID)
 	}
 }
@@ -71,29 +74,73 @@ func (m *memories) propose(c *gin.Context, user int64) {
 		respond(c, status.BadRequest, nil)
 		return
 	}
+	if item.Scope == "" {
+		item.Scope = consultation.ConversationMemory
+	}
 	ctx := c.Request.Context()
+	var source string
 	err := m.db.QueryRowContext(ctx, `
-SELECT JSON_UNQUOTE(JSON_EXTRACT(content, '$.text')) FROM messages
-WHERE user_id=? AND conversation_id=? AND id=? AND role='user'
-`, user, item.ConversationID, item.MessageID).Scan(&item.Text)
+SELECT JSON_UNQUOTE(JSON_EXTRACT(m.content, '$.text'))
+FROM messages m JOIN consultation_runs r ON r.id=m.run_id AND r.user_id=m.user_id
+WHERE m.user_id=? AND m.conversation_id=? AND m.id=? AND m.role='user'
+ AND r.route='agent' AND r.status='completed'`,
+		user, item.ConversationID, item.MessageID,
+	).Scan(&source)
 	if err != nil {
 		memoryReply(c, nil, err)
 		return
 	}
+	item.Text = strings.TrimSpace(item.Text)
+	switch item.Scope {
+	case consultation.ConversationMemory:
+		item.Kind = "fact"
+		if item.Text == "" {
+			item.Text = source
+		}
+	case consultation.AccountMemory:
+		invalidText := item.Text == "" || utf8.RuneCountInString(item.Text) > consultation.MaxPreferenceRunes
+		if !consultation.IsPreference(item.Kind) || invalidText {
+			respond(c, status.BadRequest, nil)
+			return
+		}
+	default:
+		respond(c, status.BadRequest, nil)
+		return
+	}
+	if !strings.Contains(source, item.Text) {
+		respond(c, status.BadRequest, nil)
+		return
+	}
+	item.Text = (consultation.Input{Message: item.Text}).Redacted().Message
 	item.ID = workspace.ID()
 	item.Revision = 0
-	raw, err := json.Marshal(item)
-	if err == nil {
-		err = m.redis.Set(ctx, proposalKey(accountMemorySubject(user), item.ID), raw, 10*time.Minute).Err()
+	proposal := workspace.MemoryProposal{MemoryItem: item}
+	var previous *memoryItem
+	if item.Scope == consultation.AccountMemory {
+		previous, err = workspace.CurrentPreference(ctx, m.db, user, item.Kind)
+		if err != nil {
+			memoryReply(c, nil, err)
+			return
+		}
+		if previous != nil {
+			proposal.PreviousID = previous.ID
+			proposal.PreviousRevision = previous.Revision
+		}
 	}
-	memoryReply(c, item, err)
+	raw, err := json.Marshal(proposal)
+	if err == nil {
+		key := proposalKey(accountMemorySubject(user), item.ID)
+		err = m.redis.Set(ctx, key, raw, memoryProposalTTL).Err()
+	}
+	memoryReply(c, struct {
+		memoryItem
+		Previous *memoryItem `json:"previous,omitempty"`
+	}{memoryItem: item, Previous: previous}, err)
 }
 
 func accountMemorySubject(user int64) string {
 	return strconv.FormatInt(user, 10)
 }
-
-const memoryFields = "id, source_conversation_id, source_message_id, JSON_UNQUOTE(value_json), revision"
 
 func (m *memories) confirm(c *gin.Context, user int64) {
 	var input struct {
@@ -109,73 +156,53 @@ func (m *memories) confirm(c *gin.Context, user int64) {
 		return
 	}
 	ctx := c.Request.Context()
-	lookup := func() (item memoryItem, err error) {
-		err = m.db.QueryRowContext(ctx, "SELECT "+memoryFields+" FROM memory_items WHERE user_id=? AND proposal_id=? AND deleted_at IS NULL",
-			user, id).Scan(&item.ID, &item.ConversationID, &item.MessageID, &item.Text, &item.Revision)
-		return
-	}
-	item, err := lookup()
-	if !errors.Is(err, sql.ErrNoRows) {
-		memoryReply(c, item, err)
-		return
-	}
 	key := proposalKey(accountMemorySubject(user), hex.EncodeToString(id))
 	raw, err := m.redis.Get(ctx, key).Bytes()
-	if err != nil {
-		if errors.Is(err, redis.Nil) {
-			item, err = lookup()
-		}
+	if errors.Is(err, redis.Nil) {
+		item, err := workspace.ConfirmedMemory(ctx, m.db, user, id)
 		memoryReply(c, item, err)
 		return
 	}
-	if err := json.Unmarshal(raw, &item); err != nil {
+	if err != nil {
 		memoryReply(c, nil, err)
 		return
 	}
-	_, err = m.db.ExecContext(ctx, `
-INSERT INTO memory_items
-(proposal_id,user_id,source_conversation_id,source_message_id,scope,memory_type,value_json)
-SELECT ?,user_id,conversation_id,id,'conversation','fact',JSON_EXTRACT(content, '$.text')
-FROM messages WHERE user_id=? AND conversation_id=? AND id=? AND role='user'
-ON DUPLICATE KEY UPDATE revision=memory_items.revision
-`, id, user, item.ConversationID, item.MessageID)
+	var proposal workspace.MemoryProposal
+	if err := json.Unmarshal(raw, &proposal); err != nil {
+		memoryReply(c, nil, err)
+		return
+	}
+	// Proposals issued before account preferences were always conversation facts.
+	if proposal.Scope == "" {
+		proposal.Scope = consultation.ConversationMemory
+		proposal.Kind = "fact"
+	}
+	item, err := workspace.ConfirmMemory(ctx, m.db, user, id, proposal)
 	if err == nil {
-		item, err = lookup()
+		_ = m.redis.Del(ctx, key).Err()
 	}
 	memoryReply(c, item, err)
 }
 
 func (m *memories) list(c *gin.Context, user int64) {
-	conv := c.Query("conversation_id")
-	if conv != "" && !numericID(conv) {
+	conv, scope := c.Query("conversation_id"), c.Query("scope")
+	if conv != "" && scope == "" {
+		scope = consultation.ConversationMemory
+	}
+	validScope := scope == "" || scope == consultation.AccountMemory || scope == consultation.ConversationMemory
+	invalidFilter := conv != "" && (!numericID(conv) || scope != consultation.ConversationMemory)
+	if !validScope || invalidFilter {
 		respond(c, status.BadRequest, nil)
 		return
 	}
-	items, err := m.items(c.Request.Context(), user, conv)
+	filter := workspace.MemoryFilter{Scope: scope, Conversation: conv, Limit: memoryPageSize}
+	items, err := workspace.Memories(
+		c.Request.Context(),
+		m.db,
+		user,
+		filter,
+	)
 	memoryReply(c, gin.H{"items": items}, err)
-}
-
-func (m *memories) items(ctx context.Context, user int64, conv string) ([]memoryItem, error) {
-	query := "SELECT " + memoryFields + " FROM memory_items WHERE user_id=? AND scope='conversation' AND deleted_at IS NULL"
-	args := []any{user}
-	if conv != "" {
-		query += " AND source_conversation_id=?"
-		args = append(args, conv)
-	}
-	rows, err := m.db.QueryContext(ctx, query+" ORDER BY id DESC LIMIT 100", args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := make([]memoryItem, 0)
-	for rows.Next() {
-		var item memoryItem
-		if err := rows.Scan(&item.ID, &item.ConversationID, &item.MessageID, &item.Text, &item.Revision); err != nil {
-			return nil, err
-		}
-		items = append(items, item)
-	}
-	return items, rows.Err()
 }
 
 func (m *memories) change(c *gin.Context, user int64) {
@@ -193,11 +220,26 @@ func (m *memories) change(c *gin.Context, user int64) {
 	args := []any{user, id, input.Revision}
 	if c.Request.Method == http.MethodPatch {
 		value := strings.TrimSpace(input.Text)
-		if value == "" || utf8.RuneCountInString(value) > 1000 {
+		if value == "" || utf8.RuneCountInString(value) > maxMemoryRunes {
 			respond(c, status.BadRequest, nil)
 			return
 		}
 		value = (consultation.Input{Message: value}).Redacted().Message
+		if utf8.RuneCountInString(value) > consultation.MaxPreferenceRunes {
+			var scope string
+			err := m.db.QueryRowContext(c.Request.Context(),
+				"SELECT scope FROM memory_items WHERE user_id=? AND id=? AND deleted_at IS NULL",
+				user, id,
+			).Scan(&scope)
+			if err != nil {
+				memoryReply(c, nil, err)
+				return
+			}
+			if scope == consultation.AccountMemory {
+				respond(c, status.BadRequest, nil)
+				return
+			}
+		}
 		query = "UPDATE memory_items SET value_json=JSON_QUOTE(?), revision=revision+1 WHERE user_id=? AND id=? AND revision=? AND deleted_at IS NULL"
 		args = append([]any{value}, args...)
 	}
@@ -217,21 +259,39 @@ func (m *memories) change(c *gin.Context, user int64) {
 	memoryReply(c, nil, err)
 }
 
-func (m *memories) loadContext(ctx context.Context, user int64, conv int64) ([]consultation.Fact, error) {
-	if conv == 0 {
-		return nil, nil
-	}
-	items, err := m.items(ctx, user, strconv.FormatInt(conv, 10))
+func (m *memories) loadContext(ctx context.Context, user int64, conv string, run *consultation.PreparedRun) error {
+	preferences, err := workspace.Memories(
+		ctx,
+		m.db,
+		user,
+		workspace.MemoryFilter{Scope: consultation.AccountMemory, Limit: preferenceRecallLimit},
+	)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	const recallLimit = 12
-	facts := make([]consultation.Fact, 0, min(len(items), recallLimit))
-	for i := min(len(items), recallLimit) - 1; i >= 0; i-- {
-		item := items[i]
-		facts = append(facts, consultation.Fact{MessageID: item.MessageID, Text: item.Text})
+	run.SignedIn = true
+	run.Preferences = make([]consultation.Preference, 0, len(preferences))
+	for i := len(preferences) - 1; i >= 0; i-- {
+		run.Preferences = append(run.Preferences, consultation.Preference{
+			Kind: preferences[i].Kind,
+			Text: preferences[i].Text,
+		})
 	}
-	return facts, nil
+	if conv == "" {
+		return nil
+	}
+	facts, err := workspace.Memories(ctx, m.db, user, workspace.MemoryFilter{
+		Scope: consultation.ConversationMemory, Conversation: conv, Limit: factRecallLimit,
+	})
+	if err != nil {
+		return err
+	}
+	run.Facts = make([]consultation.Fact, 0, len(facts))
+	for i := len(facts) - 1; i >= 0; i-- {
+		item := facts[i]
+		run.Facts = append(run.Facts, consultation.Fact{MessageID: item.MessageID, Text: item.Text})
+	}
+	return nil
 }
 
 func memoryReply(c *gin.Context, data any, err error) {

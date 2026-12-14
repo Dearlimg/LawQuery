@@ -1,6 +1,6 @@
 # LawQuery 提示词维护
 
-主对话依次加载 role.md、retrieval.md 和 answer.md。每个工具的模型说明在 tools/ 中。参考 [Codex 分层指令](https://developers.openai.com/codex/guides/agents-md/) 和 [Claude Code 模块化规则](https://code.claude.com/docs/en/memory) 的组织方式。文件由 prompts.go 显式嵌入，修改后需重新构建。此文件不送入模型。
+主对话依次加载 role.md、retrieval.md 和 answer.md。登录账号的主 Agent 还会加载 memory.md，允许提交可选的原话摘录。用户确认后的展示偏好作为独立的用户数据传入，复核模型不加载账号档案。每个工具的模型说明在 tools/ 中。参考 [Codex 分层指令](https://developers.openai.com/codex/guides/agents-md/) 和 [Claude Code 模块化规则](https://code.claude.com/docs/en/memory) 的组织方式。文件由 prompts.go 显式嵌入，修改后需重新构建。此文件不送入模型。
 
 ## 复核与整稿修订
 

@@ -205,11 +205,14 @@ function syncControls() {
   stop.disabled = Boolean(active && (!active.admitted || active.cancelling));
   byId('stop-label').textContent = active?.cancelling ? '正在停止' : '停止';
   clearButton.disabled = !ready || waiting || (turns.length === 0 && !(accountMode && selectedID));
+  byId('open-memories').disabled = !ready || waiting;
   byId('new-conversation').disabled = !ready || waiting || (!turns.length && Boolean(selectedID));
   for (const button of accountHistory.querySelectorAll('button')) button.disabled = waiting;
   for (const button of accountForm.querySelectorAll('button')) button.disabled = waiting;
   logout.disabled = waiting;
   for (const turn of turns) {
+    const memoryEntry = turn.node.querySelector('.memory-entry');
+    if (memoryEntry) memoryEntry.disabled = !ready || waiting;
     if (turn.retryButton) turn.retryButton.disabled = !ready || waiting;
   }
 }
@@ -803,7 +806,7 @@ function updateIdentity(mode) {
   byId('account-history-title').textContent = accountMode ? '历史咨询' : '临时咨询';
   byId('account-title').textContent = accountMode ? '我的账户' : '登录或注册';
   byId('identity-label').textContent = accountMode ? '我的账户' : '登录';
-  byId('open-memories').hidden = !accountMode || !selectedID;
+  byId('open-memories').hidden = !accountMode;
   if (!accountMode) accountHistory.replaceChildren();
 }
 
@@ -934,7 +937,7 @@ function restoreConversation(data) {
     }
   }
   selectedID = data.id || '';
-  byId('open-memories').hidden = !accountMode || !selectedID;
+  byId('open-memories').hidden = !accountMode;
   for (const button of accountHistory.querySelectorAll('[data-conversation-id]')) {
     if (button.dataset.conversationId === selectedID) button.setAttribute('aria-current', 'true');
     else button.removeAttribute('aria-current');
@@ -962,7 +965,7 @@ function memoryButton(label, action, style = 'secondary-button') {
   button.type = 'button';
   button.addEventListener('click', async () => {
     const view = memoryView;
-    const controls = Array.from(memoryDialog.querySelectorAll('button, textarea'));
+    const controls = Array.from(memoryDialog.querySelectorAll('button, textarea, select'));
     for (const control of controls) control.disabled = true;
     memoryFeedback.textContent = '';
     try {
@@ -981,25 +984,39 @@ function memoryButton(label, action, style = 'secondary-button') {
 }
 
 function isCurrentMemoryView(view) {
-  return memoryDialog.open && view === memoryView && view.conversationID === selectedID;
+  return accountMode && memoryDialog.open && view === memoryView && view.conversationID === selectedID;
 }
 
+const memoryLabels = { fact: '当前事项', language: '语言', tone: '语气', detail: '详略', structure: '结构' };
+const preferenceLimit = 120;
+
 async function loadMemories(view) {
-  const page = await accountRequest(memories + '?conversation_id=' + encodeURIComponent(view.conversationID));
+  const [profile, matter] = await Promise.all([
+    accountRequest(memories + '?scope=account'),
+    view.conversationID ? accountRequest(memories + '?conversation_id=' + encodeURIComponent(view.conversationID)) : null,
+  ]);
   if (!isCurrentMemoryView(view)) return;
-  const items = page.items || [];
-  memoryList.replaceChildren();
+  renderMemories(byId('preference-list'), profile.items, '暂无偏好。可以在提问时说「以后请先给结论，再列步骤」。');
+  if (matter) renderMemories(memoryList, matter.items, '还没有保存事项记忆。');
+}
+
+function renderMemories(list, items, empty) {
+  list.replaceChildren();
   for (const item of items) {
     const row = element('li');
     const field = element('textarea');
-    field.setAttribute('aria-label', '记忆内容');
+    const account = item.scope === 'account';
+    const limit = account ? preferenceLimit : 1000;
+    const label = memoryLabels[item.kind] || '当前事项';
+    if (account) row.append(element('strong', '', label));
+    field.setAttribute('aria-label', label + '记忆内容');
     field.value = item.text;
     const path = memories + '/' + encodeURIComponent(item.id);
     const actions = element('div', 'memory-actions');
     actions.append(memoryButton('保存修改', async (current) => {
       const text = field.value.trim();
-      if (!text || Array.from(text).length > 1000) {
-        memoryFeedback.textContent = '请输入 1 至 1000 字的记忆内容。';
+      if (!text || Array.from(text).length > limit) {
+        memoryFeedback.textContent = `请输入 1 至 ${limit} 字的记忆内容。`;
         return;
       }
       await accountRequest(path, 'PATCH', { revision: item.revision, text });
@@ -1011,56 +1028,103 @@ async function loadMemories(view) {
       if (isCurrentMemoryView(current)) memoryFeedback.textContent = '已删除记忆。';
     }));
     row.append(field, actions);
-    memoryList.append(row);
+    list.append(row);
   }
-  if (!items.length) memoryList.append(element('li', 'empty-history', '这个事项还没有已确认的记忆。'));
+  if (!items.length) list.append(element('li', 'empty-history', empty));
 }
 
-async function openMemory(messageID = '') {
-  if (!accountMode || !selectedID || syncing || memoryDialog.open) return;
+function prepareMemory(stored) {
+  const suggestion = stored.result.memory_suggestion;
+  const select = element('select');
+  select.setAttribute('aria-label', '记忆用途');
+  for (const [kind, label] of Object.entries(memoryLabels)) {
+    select.add(new Option(kind === 'fact' ? '仅当前事项' : '账号偏好 · ' + label, kind));
+  }
+  select.value = suggestion?.kind || 'fact';
+  const field = element('textarea');
+  field.setAttribute('aria-label', '要记住的原话');
+  field.value = suggestion?.quote || stored.message;
+  const hint = element('p');
+  const explain = () => {
+    hint.textContent = select.value === 'fact'
+      ? '仅在当前事项中使用。可以删去首尾无关内容，保留连续原话。'
+      : '将用于所有咨询。只保留表达偏好的连续原话，最多 120 字。';
+  };
+  select.addEventListener('change', explain);
+  explain();
+  const actions = element('div', 'memory-actions');
+  actions.append(memoryButton('预览记忆', async (view) => {
+    const text = field.value.trim();
+    const account = select.value !== 'fact';
+    if (!text || !stored.message.includes(text) || (account && Array.from(text).length > preferenceLimit)) {
+      memoryFeedback.textContent = '请保留提问中的连续原话，账号偏好限 120 字。';
+      return;
+    }
+    const proposal = await accountRequest('/api/v1/memory-proposals', 'POST', {
+      conversation_id: view.conversationID, message_id: stored.message_id,
+      scope: account ? 'account' : 'conversation', kind: select.value, text,
+    });
+    if (!isCurrentMemoryView(view)) return;
+    const confirm = element('div', 'memory-actions');
+    confirm.append(memoryButton('返回修改', async () => showEditor()), memoryButton('确认保存', async (current) => {
+      await accountRequest(memories, 'POST', { proposal_id: proposal.id });
+      if (!isCurrentMemoryView(current)) return;
+      memoryProposal.hidden = true;
+      await loadMemories(current);
+      if (isCurrentMemoryView(current)) memoryFeedback.textContent = account ? '已保存账号偏好，下次咨询生效。' : '已保存到当前事项。';
+    }, 'submit-button'));
+    memoryProposal.replaceChildren(
+      element('strong', '', account ? '所有咨询 · ' + memoryLabels[proposal.kind] : '仅当前事项'),
+      element('p', '', proposal.text),
+    );
+    if (proposal.previous) memoryProposal.append(element('p', '', '将替换原偏好「' + proposal.previous.text + '」'));
+    memoryProposal.append(confirm);
+  }, 'submit-button'));
+  function showEditor() {
+    memoryProposal.replaceChildren(element('p', '', suggestion ? '助手建议记住以下原话。确认后将按所选用途保存。' : '选择这段原话的用途。'), select, field, hint, actions);
+  }
+  showEditor();
+  memoryProposal.hidden = false;
+}
+
+async function openMemory(stored = null) {
+  if (!accountMode || syncing || active || memoryDialog.open) return;
   memoryList.replaceChildren();
+  byId('preference-list').replaceChildren();
+  byId('matter-memories').hidden = !selectedID;
   memoryProposal.replaceChildren();
   memoryProposal.hidden = true;
-  memoryFeedback.textContent = '正在读取事项记忆…';
+  memoryFeedback.textContent = '正在读取记忆…';
   setDrawer(false);
   memoryDialog.showModal();
   const view = { conversationID: selectedID };
   memoryView = view;
   try {
     await loadMemories(view);
-    if (messageID && isCurrentMemoryView(view)) {
-      const proposal = await accountRequest('/api/v1/memory-proposals', 'POST', {
-        conversation_id: view.conversationID, message_id: messageID,
-      });
-      if (!isCurrentMemoryView(view)) return;
-      const actions = element('div', 'memory-actions');
-      actions.append(memoryButton('确认记忆', async (current) => {
-        await accountRequest(memories, 'POST', { proposal_id: proposal.id });
-        if (isCurrentMemoryView(current)) memoryProposal.hidden = true;
-        await loadMemories(current);
-        if (isCurrentMemoryView(current)) memoryFeedback.textContent = '已保存到当前事项。';
-      }, 'submit-button'));
-      memoryProposal.append(
-        element('strong', '', '确认后保存到当前事项'),
-        element('p', '', proposal.text),
-        actions,
-      );
-      memoryProposal.hidden = false;
-    }
-    if (isCurrentMemoryView(view)) memoryFeedback.textContent = '';
+    if (!isCurrentMemoryView(view)) return;
+    if (stored) prepareMemory(stored);
+    memoryFeedback.textContent = '';
   } catch {
-    if (isCurrentMemoryView(view)) memoryFeedback.textContent = '暂时无法读取事项记忆，请重新打开窗口。';
+    if (isCurrentMemoryView(view)) memoryFeedback.textContent = '暂时无法读取记忆，请重新打开窗口。';
   }
 }
 
 function addMemoryAction(turn, stored) {
   if (!accountMode || !stored?.message_id || stored.result?.route !== routes.agent) return;
-  const button = element('button', 'text-button memory-entry', '加入事项记忆');
+  if (isCancelled(stored.result) || stored.result.status === 'service_unavailable') return;
+  const label = stored.result.memory_suggestion ? '查看记忆建议' : '加入记忆';
+  const button = element('button', 'text-button memory-entry', label);
   button.type = 'button';
-  button.addEventListener('click', () => void openMemory(stored.message_id));
+  button.addEventListener('click', () => void openMemory(stored));
   turn.node.querySelector('.user-message').after(button);
 }
 
+memoryDialog.addEventListener('close', () => {
+  memoryView = null;
+  memoryProposal.replaceChildren();
+  memoryList.replaceChildren();
+  byId('preference-list').replaceChildren();
+});
 byId('open-memories').addEventListener('click', () => void openMemory());
 
 async function syncSession(method = 'GET') {

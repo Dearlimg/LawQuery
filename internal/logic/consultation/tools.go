@@ -28,6 +28,7 @@ const (
 )
 
 type runState struct {
+	signedIn bool
 	process  Process
 	audit    *validationAudit
 	feedback *answerFeedback
@@ -64,6 +65,13 @@ func newRunState(source Corpus, snapshot corpus.Snapshot, emit ...*Emitter) *run
 }
 
 func (s *runState) tools() []agent.Tool {
+	var memoryProperty string
+	if s.signedIn {
+		memoryProperty = fmt.Sprintf(`"memory_suggestion":{"type":"object","additionalProperties":false,
+			"required":["scope","kind","quote"],"properties":{"scope":{"enum":["account","conversation"]},
+			"kind":{"enum":["language","tone","detail","structure","fact"]},
+			"quote":{"type":"string","maxLength":%d}}},`, MaxPreferenceRunes)
+	}
 	tools := []agent.Tool{
 		{
 			Definition: agent.Definition{
@@ -108,7 +116,7 @@ func (s *runState) tools() []agent.Tool {
 				Name: submitAnswer, Description: submitDescription,
 				Parameters: json.RawMessage(fmt.Sprintf(`{
 					"type":"object","additionalProperties":false,"required":["issues"],
-					"properties":{"note":{"type":"string","maxLength":180},"issues":{"type":"array","minItems":1,"maxItems":%d,"items":{
+					"properties":{%s"note":{"type":"string","maxLength":180},"issues":{"type":"array","minItems":1,"maxItems":%d,"items":{
 						"type":"object","additionalProperties":false,"required":["status","text","citation_ids"],
 						"properties":{"topic":{"enum":["labor","injury","rental","contract","family","inheritance","property","personality","civil_general","tort"]},"status":{"enum":[%q,%q,%q,%q,%q]},
 							"text":{"type":"string","maxLength":%d},
@@ -117,7 +125,7 @@ func (s *runState) tools() []agent.Tool {
 							"issue_id":{"type":"string","minLength":1,"maxLength":%d},
 							"calculation_ids":{"type":"array","maxItems":%d,"uniqueItems":true,"items":{"type":"string"}}}
 					}}}
-				}`, maxIssues, status.Answered, status.NeedsClarification, status.NeedsReview,
+				}`, memoryProperty, maxIssues, status.Answered, status.NeedsClarification, status.NeedsReview,
 					status.OutOfScope, status.InsufficientEvidence, maxIssueRunes, maxCitations,
 					maxIssueIDRunes, maxCalculations)),
 			},
@@ -314,8 +322,9 @@ func (s *runState) markRead(result json.RawMessage) {
 }
 
 type submittedAnswer struct {
-	Note   string  `json:"note,omitempty"`
-	Issues []Issue `json:"issues"`
+	MemorySuggestion *MemorySuggestion `json:"memory_suggestion,omitempty"`
+	Note             string            `json:"note,omitempty"`
+	Issues           []Issue           `json:"issues"`
 }
 
 func (s *runState) citationProblem(item Issue) string {
@@ -355,8 +364,9 @@ func (s *runState) submit(_ context.Context, args json.RawMessage) (json.RawMess
 
 func (s *runState) prepareAnswer(args json.RawMessage, final bool) (json.RawMessage, error) {
 	var input struct {
-		Note   string `json:"note"`
-		Issues []struct {
+		MemorySuggestion *MemorySuggestion `json:"memory_suggestion"`
+		Note             string            `json:"note"`
+		Issues           []struct {
 			Issue
 			Gap            string   `json:"gap"`
 			IssueID        string   `json:"issue_id"`
@@ -371,7 +381,11 @@ func (s *runState) prepareAnswer(args json.RawMessage, final bool) (json.RawMess
 	}
 
 	var problem string
-	answer := submittedAnswer{Note: shortReport(input.Note), Issues: make([]Issue, 0, len(input.Issues))}
+	answer := submittedAnswer{
+		MemorySuggestion: input.MemorySuggestion,
+		Note:             shortReport(input.Note),
+		Issues:           make([]Issue, 0, len(input.Issues)),
+	}
 	ids := make([]string, len(input.Issues))
 	seen := map[string]bool{}
 	for i, part := range input.Issues {

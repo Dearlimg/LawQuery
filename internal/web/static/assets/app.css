@@ -609,8 +609,16 @@ textarea::placeholder, input::placeholder { color: var(--soft); opacity: 1; }
 .dialog-heading h2 { margin: 0; }
 .memory-list { list-style: none; padding: 0; margin: 0; }
 .memory-list li, #memory-proposal { padding-block: var(--space-3); border-top: 1px solid var(--line); }
-.memory-list textarea {
+#memory-dialog { width: min(calc(100% - var(--space-6)), 32rem); overflow-wrap: anywhere; }
+#memory-dialog h3 { margin: var(--space-4) 0 var(--space-1); font: 600 1rem var(--serif); }
+#memory-dialog p { margin-block: var(--space-2); font-size: .85rem; }
+#memory-dialog #memory-feedback { color: var(--accent-dark); }
+#memory-proposal { background: var(--accent-light); padding: var(--space-3); border-radius: var(--radius-control); }
+#memory-proposal select { display: block; font: inherit; color: var(--ink); background: var(--paper); border: 1px solid var(--line-strong); padding: var(--space-2); border-radius: var(--radius-control); }
+#memory-dialog strong { font-size: .875rem; }
+#memory-dialog textarea {
   width: 100%;
+  margin-top: var(--space-2);
   min-height: 4.5rem;
   padding: var(--space-3);
   resize: vertical;
@@ -619,7 +627,7 @@ textarea::placeholder, input::placeholder { color: var(--soft); opacity: 1; }
   background: var(--panel);
   color: var(--ink);
 }
-.memory-actions { display: flex; justify-content: flex-end; gap: var(--space-2); margin-top: var(--space-2); }
+.memory-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-2); margin-top: var(--space-2); }
 .memory-entry { display: block; margin: -.4rem 0 var(--space-3) auto; }
 
 .stream-drafts:empty { display: none; }
