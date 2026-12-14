@@ -27,6 +27,7 @@ type Issue struct {
 }
 
 type Result struct {
+	note           string
 	WebReferences  []officialweb.Reference `json:"web_references,omitempty"`
 	SafetyNotice   string                  `json:"safety_notice,omitempty"`
 	RunID          string                  `json:"run_id"`
@@ -52,6 +53,7 @@ type Turn struct {
 }
 
 type Fact struct {
+	Note      string `json:"note,omitempty"`
 	MessageID string `json:"message_id"`
 	Text      string `json:"text"`
 }
@@ -170,16 +172,15 @@ func (s *Service) run(ctx context.Context, input Input, history []Turn, progress
 	question, prior := input.Message, history
 	matter := buildMatter(question, prior)
 
-	if input.Mode == RouteAgent && matter.needsSafety() {
-		result.SafetyNotice = "如仍有危险，请先到安全地点并拨打 110。受伤请及时就医，紧急情况拨打 120。"
-		if matter.Risk == "immediate" {
-			result.SafetyNotice = "如果对方就在附近或你正面临危险，请先避开对方，到安全处立即拨打 110，说明位置和正在发生的情况。不要为取证靠近对方。受伤需要急救请拨打 120。"
+	warn := func() {
+		if result.SafetyNotice != "" {
+			return
 		}
+		result.SafetyNotice = "如果正面临危险，请先到安全地点并拨打 110。受伤请及时就医，紧急情况拨打 120。"
 		if emit != nil && emit.Enabled() {
 			emit.Status("safety", result.SafetyNotice, StateRunning)
 		}
 	}
-
 	ctx, cancel := context.WithTimeout(ctx, s.limits.Timeout)
 	defer cancel()
 	if input.Mode == RouteAgent && s.model == nil {
@@ -213,17 +214,13 @@ func (s *Service) run(ctx context.Context, input Input, history []Turn, progress
 		return s.lookup(ctx, input, result, snapshot)
 	}
 
-	prior = prior[matter.start:]
-	if matter.start > 0 || newMatter.MatchString(question) || (len(prior) > 0 && newMatter.MatchString(prior[0].Message)) {
-		prepared.Facts = nil
-	}
 	state := newRunState(s.corpus, snapshot, emit)
+	state.warn = warn
 	state.audit = &validationAudit{logger: s.logger, runID: result.RunID, phase: "draft"}
 	defer func() { state.audit.finish(result.Issues, len(result.Citations)) }()
 	state.question = question
 
 	state.web = s.web
-	state.regionContext = locationContext(question, prior)
 	draftLimits := s.limits
 	if s.reviewEnabled {
 		draftLimits.ModelCalls = max(1, draftLimits.ModelCalls-1)
@@ -260,12 +257,7 @@ func (s *Service) run(ctx context.Context, input Input, history []Turn, progress
 	for _, fact := range calculationFacts {
 		state.mathFacts[fact.ID] = fact
 	}
-	toolCount := 0
 	observeFn := func(event agent.Event) {
-		if event.Kind == agent.EventToolStart {
-			toolCount++
-			state.firstTool = toolCount == 1
-		}
 		logEvent(event)
 		if bridge != nil {
 			bridge.onEvent(event)
@@ -298,12 +290,14 @@ func (s *Service) run(ctx context.Context, input Input, history []Turn, progress
 		if err := json.Unmarshal(run.Answer, &answer); err != nil || len(answer.Issues) == 0 {
 			return issue(result, status.ServiceUnavailable, "咨询服务暂不可用。"), status.InternalError
 		}
+		result.note = answer.Note
 	case len(state.partial) > 0 && (budgetStop(run.StopReason) || run.StopReason == status.TerminalRejected):
 		answer.Issues = state.partial
 	}
 	var reviewed []reviewClaim
-	explicitGaps := []Issue{}
-	if len(answer.Issues) > 0 && s.reviewEnabled && overallStatus(answer.Issues) == status.Answered {
+	var findings judgments
+	var rejected []reviewClaim
+	if len(answer.Issues) > 0 && s.reviewEnabled && slices.ContainsFunc(answer.Issues, reviewable) {
 		if emit != nil && emit.Enabled() {
 			emit.Status("checking", "正在逐项核对适用条件和例外", StateRunning)
 		}
@@ -324,34 +318,22 @@ func (s *Service) run(ctx context.Context, input Input, history []Turn, progress
 			answer.Issues = nil
 		} else {
 			reviewed = data.Claims
-			for _, original := range answer.Issues {
-				if original.Status == status.InsufficientEvidence {
-					explicitGaps = append(explicitGaps, original)
-				}
-			}
-			retry := data.apply(answer.Issues, checked)
-			if slices.ContainsFunc(answer.Issues, func(i Issue) bool {
-				return i.Status == status.Answered || i.Status == status.NeedsClarification
-			}) {
-				state.target = state.partialTarget(answer.Issues, retry)
-			}
+			findings = checked
+			rejected = data.apply(answer.Issues, checked)
 		}
 	}
-	if s.reviewEnabled && (state.target != nil || canRecover(result.StopReason, answer.Issues)) {
-		repaired, cost := s.recoverAnswer(ctx, state, matter, run, result.RunID, reviewed)
+	if s.reviewEnabled && (len(rejected) > 0 || canRecover(result.StopReason, answer.Issues)) {
+		capacity := maxIssues - len(answer.Issues) + len(rejected)
+		repaired, cost := s.recoverAnswer(ctx, state, matter, run, result.RunID, reviewed, findings, capacity)
 		tokens += cost
 		if ctx.Err() != nil {
 			return stopped(result, ctx.Err())
 		}
 		if len(repaired) > 0 {
-			if state.target == nil {
-				// Preserve separately submitted gaps, never notices from a failed review.
-				answer.Issues = append(repaired, explicitGaps[:min(len(explicitGaps), maxIssues-len(repaired))]...)
-			} else {
-				answer.Issues[state.target.Index] = repaired[0]
-			}
+			answer.Issues = mergeRevisions(answer.Issues, rejected, repaired)
 			result.StopReason = status.Completed
 		}
+		result.WebReferences = state.links
 	}
 	if len(answer.Issues) > 0 && s.reviewEnabled {
 		state.cleanAnswer(&answer)

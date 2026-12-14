@@ -208,9 +208,9 @@ func TestLiveAblation(t *testing.T) {
 		}
 		lexTime := time.Since(start)
 		start = time.Now()
-		pool, lanes := fusionPool(p.Question, dense, lex)
+		pool := fusionPool(dense, lex)
 		fusionTime := time.Since(start)
-		base := adaptive(p.Question, pool, lanes)
+		base := topCandidates(pool)
 		baseTime := time.Since(start)
 		start = time.Now()
 		ranked := base

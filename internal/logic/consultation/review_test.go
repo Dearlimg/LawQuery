@@ -102,7 +102,9 @@ func TestReviewIsolatedFromDraftAndSharedBudget(t *testing.T) {
 					t.Fatal("rejected text replayed as final")
 				}
 			})
-			svc := New(model, source, agent.DefaultLimits(), nil).WithApplicabilityReview()
+			limits := agent.DefaultLimits()
+			limits.ModelCalls = 4 // No repair budget; keep independently verified steps.
+			svc := New(model, source, limits, nil).WithApplicabilityReview()
 			r, code := svc.RunWithEvents(t.Context(), Input{Message: tc.question}, nil, emit)
 			if calls != 4 || tokens != 4*64 || code != status.OK || r.Status != status.Answered ||
 				len(r.Citations) != 1 || r.Citations[0].ID != "a" || len(r.Issues) != 2 ||
@@ -159,8 +161,8 @@ func TestReviewKeepsCompleteSourcesAndOnlyQuotesRealConditions(t *testing.T) {
 			"b": {ID: "b", Excerpt: strings.Repeat("长条文", 1000)},
 		},
 	}
-	if input.reported("我已通知") || !input.reported("尚未通知") {
-		t.Fatal("superseded user statement")
+	if !input.reported("我已通知") || !input.reported("尚未通知") {
+		t.Fatal("reviewer needs both source statements")
 	}
 	limits := agent.DefaultLimits()
 	limits.Tokens = 6000
@@ -173,7 +175,7 @@ func TestReviewKeepsCompleteSourcesAndOnlyQuotesRealConditions(t *testing.T) {
 		{Index: 0, Verdict: "missing_fact", Quotes: []passageQuote{{ID: "a", Quote: "已经通知对方"}}},
 		{Index: 1, Verdict: "missing_condition", Quotes: []passageQuote{{ID: "a", Quote: "伪造的条件"}}},
 	}})
-	if items[0].Status != status.NeedsClarification || !strings.Contains(items[0].Text, "已经通知对方") ||
+	if items[0].Status != status.InsufficientEvidence || strings.Contains(items[0].Text, "已经通知对方") ||
 		strings.Contains(items[1].Text, "伪造") || items[1].Status == status.Answered {
 		t.Fatal(items)
 	}

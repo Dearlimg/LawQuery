@@ -18,18 +18,15 @@ const mediationLaw = "中华人民共和国劳动争议调解仲裁法"
 var wageJourney = []string{"公司拖欠工资，我可以怎么处理？", "这个过程需要我出钱吗", "一般需要打官司多久", "我是陕西人，我应该联系哪个部门"}
 
 func TestWageJourney(t *testing.T) {
-	var history []Turn
-	for _, q := range wageJourney {
-		if got := consultationTopics(q, history); !slices.Equal(got, []string{"labor"}) {
-			t.Fatal(got)
+	h := reports(wageJourney...)
+	for i := range h {
+		h[i].Result.Status = status.Answered
+	}
+	for _, q := range []string{"法定继承顺序", "离婚后抚养权归谁"} {
+		turn := modelTurn(q, h, nil, nil)
+		if turn.Question.Content != q || len(turn.History) != len(h) {
+			t.Fatal(turn)
 		}
-		history = append(history, Turn{Message: q, Result: Result{Route: RouteAgent}})
-	}
-	if got := consultationTopics("法定继承顺序", history); !slices.Equal(got, []string{"inheritance"}) {
-		t.Fatal(got)
-	}
-	if got := consultationTopics("离婚后抚养权归谁", history); !slices.Equal(got, []string{"family"}) {
-		t.Fatal(got)
 	}
 }
 
@@ -71,9 +68,9 @@ func TestBatchAndClaimGuards(t *testing.T) {
 func TestWebSearchScope(t *testing.T) {
 	s := newRunState(nil, corpus.Snapshot{})
 	s.web = officialweb.New("")
-	s.regionContext = locationContext(wageJourney[3], nil)
-	if _, err := s.webSearch(t.Context(), json.RawMessage(`{"subject":"劳动监察投诉电话","region":"陕西"}`)); err == nil || s.webCalls > 0 {
-		t.Fatal("inferred workplace")
+	raw, err := s.webSearch(t.Context(), json.RawMessage(`{"subject":"劳动监察投诉电话","region":"陕西"}`))
+	if err != nil || s.webCalls != 1 || !strings.Contains(string(raw), "unavailable") {
+		t.Fatal("valid agent-selected region blocked", err)
 	}
 	calls := 0
 	model := modelFunc(func(_ context.Context, req agent.Request) (agent.Response, error) {
@@ -109,10 +106,6 @@ func TestExplicitClaimsAndReading(t *testing.T) {
 		t.Fatal("discarded delivered excerpt")
 	}
 	raw, err := s.submit(t.Context(), json.RawMessage(`{"issues":[{"status":"needs_clarification","text":"你指的是哪项费用？","citation_ids":[]}]}`))
-	if err == nil {
-		t.Fatal("expected a chance to answer")
-	}
-	raw, err = s.submit(t.Context(), json.RawMessage(`{"issues":[{"status":"needs_clarification","text":"你指的是哪项费用？","citation_ids":[]}]}`))
 	if err != nil || strings.Contains(string(raw), "不收费") {
 		t.Fatal(string(raw), err)
 	}

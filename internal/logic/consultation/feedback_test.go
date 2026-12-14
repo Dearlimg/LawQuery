@@ -23,9 +23,6 @@ func TestAnswerFeedback(t *testing.T) {
 	for _, gap := range []string{"inspection_fee", "location"} {
 		s := runState{question: original, read: map[string]bool{"doc": true}}
 		args := []byte(`{"issues":[{"status":"insufficient_evidence","gap":"` + gap + `"}]}`)
-		if _, err := s.submit(t.Context(), args); err == nil {
-			t.Fatal("expected correction")
-		}
 		raw, err := s.submit(t.Context(), args)
 		if err != nil || !strings.Contains(string(raw), gapLabels[gap]) || !strings.Contains(string(raw), string(status.InsufficientEvidence)) {
 			t.Fatal(string(raw), err)

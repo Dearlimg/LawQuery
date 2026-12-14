@@ -24,6 +24,10 @@ func TestLiveWageOverview(t *testing.T) {
 	if os.Getenv("LAWQUERY_WAGE_PROBE") != "1" {
 		t.Skip("opt in required")
 	}
+	runLiveWage(t, liveService(t))
+}
+
+func liveService(t *testing.T) *Service {
 	cfg, err := config.LoadDatabases()
 	if err != nil {
 		t.Fatal("db config")
@@ -32,12 +36,12 @@ func TestLiveWageOverview(t *testing.T) {
 	if err != nil {
 		t.Fatal("mysql config")
 	}
-	defer my.Close()
+	t.Cleanup(func() { my.Close() })
 	pg, err := sql.Open("pgx", cfg.PostgresURL())
 	if err != nil {
 		t.Fatal("pg config")
 	}
-	defer pg.Close()
+	t.Cleanup(func() { pg.Close() })
 	profile, key, timeout, err := config.LoadEmbedding()
 	if err != nil {
 		t.Fatal("embedding config")
@@ -52,8 +56,19 @@ func TestLiveWageOverview(t *testing.T) {
 		t.Fatal(err)
 	}
 	client := deepseek.New(model.URL, model.APIKey, model.Model, model.Timeout)
-	svc := New(client, store, limits, slog.Default()).WithApplicabilityReview().WithWeb(officialweb.New(os.Getenv("BRAVE_SEARCH_API_KEY")))
+	svc := New(client, store, limits, slog.Default()).WithApplicabilityReview()
+	if os.Getenv("LAWQUERY_WEB_SEARCH") != "off" {
+		svc.WithWeb(officialweb.New(os.Getenv("BRAVE_SEARCH_API_KEY")))
+	}
 	t.Log("model", model.Model)
+	if ranker, err := config.LoadReranker(); err == nil && ranker != nil {
+		store.WithReranker(ranker)
+		t.Log("rerank enabled")
+	}
+	return svc
+}
+
+func runLiveWage(t *testing.T, svc *Service) {
 	var visible string
 	stream := NewEmitter("probe", func(_ int64, p Part) {
 		switch p.Type {

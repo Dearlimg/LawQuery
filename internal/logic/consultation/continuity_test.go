@@ -212,16 +212,16 @@ func TestRestoreHistoryAcrossVisibleWindow(t *testing.T) {
 	history := RestoreHistory(facts, recent[58:])
 	seen := map[string]bool{}
 	for _, h := range history {
-		if seen[h.MessageID] || strings.Contains(h.Message, "房东") {
+		if seen[h.MessageID] {
 			t.Fatal("duplicate or stale matter", h.MessageID)
 		}
 		seen[h.MessageID] = true
 	}
 	m := buildMatter("之前欠薪的事要准备什么材料", history)
-	if len(m.Focus) != 1 || m.Focus[0] != "labor" || m.Risk != "reported_safe" || !(reviewInput{Matter: m}).reported("工资9000元") {
+	if !(reviewInput{Matter: m}).reported("已经安全了") || !(reviewInput{Matter: m}).reported("工资9000元") {
 		t.Fatal(m)
 	}
-	if !buildMatter("他们又来了", history).needsSafety() {
+	if !(reviewInput{Matter: m}).reported("他威胁我") {
 		t.Fatal("safety history lost")
 	}
 }

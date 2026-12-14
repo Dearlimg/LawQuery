@@ -180,3 +180,44 @@ func TestPreserveAgentIssuesAcrossQuestions(t *testing.T) {
 		t.Error("explicit follow-up gap lost")
 	}
 }
+
+func TestEachReviewBatchCanRepairAnchors(t *testing.T) {
+	in := reviewInput{Question: "如何提交", Statutes: map[string]candidate{"a": {ID: "a", Excerpt: "书面通知。"}}, Claims: []reviewClaim{{Index: 0, Text: "需书面通知", IDs: []string{"a"}}, {Index: 1, Text: "书面通知", IDs: []string{"a"}}}}
+	limits := agent.DefaultLimits()
+	limits.MaxOutput = reviewTokensPerCitation
+	calls := 0
+	model := modelFunc(func(_ context.Context, req agent.Request) (agent.Response, error) {
+		calls++
+		var batch reviewInput
+		if json.Unmarshal([]byte(req.Messages[1].Content), &batch) != nil || len(batch.Claims) != 1 {
+			t.Fatal("batch")
+		}
+		id := batch.Claims[0].Index
+		quote := "书面通知"
+		if calls == 2 {
+			quote = "不存在"
+		}
+		raw, _ := json.Marshal(judgments{Checks: []judgment{{Index: id, Verdict: "rule", Quotes: []passageQuote{{ID: "a", Quote: quote}}, Facts: []string{}}}})
+		return invoke("review", "review_issues", string(raw)), nil
+	})
+	checked, run := New(model, nil, limits, nil).review(t.Context(), in, agent.Result{}, nil)
+	if len(checked.Checks) != 2 || run.ModelCalls != 3 {
+		t.Fatal(checked, run)
+	}
+}
+
+func TestMalformedMultiReviewCanRetry(t *testing.T) {
+	calls := 0
+	model := modelFunc(func(_ context.Context, req agent.Request) (agent.Response, error) {
+		calls++
+		if calls == 1 {
+			return invoke("bad", "review_issues", `{"checks":[]}`), nil
+		}
+		return invoke("ok", "review_issues", `{"checks":[{"index":0,"verdict":"unsupported","quotes":[],"facts":[]},{"index":1,"verdict":"rule","quotes":[{"id":"b","quote":"可申请"}],"facts":[]}]}`), nil
+	})
+	data := reviewInput{Claims: []reviewClaim{{Index: 0, Text: "必须申请", IDs: []string{"b"}}, {Index: 1, Text: "可申请", IDs: []string{"b"}}}, Statutes: map[string]candidate{"b": {ID: "b", Excerpt: "可申请"}}}
+	checked, run := New(model, nil, agent.DefaultLimits(), nil).review(t.Context(), data, agent.Result{}, nil)
+	if run.ModelCalls != 2 || len(checked.Checks) != 2 {
+		t.Fatal(run, checked)
+	}
+}

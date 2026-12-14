@@ -30,7 +30,7 @@ func TestConversationSummarySurvivesWindow(t *testing.T) {
 		t.Fatalf("lost origin, correction, location or safety history: %v", seen)
 	}
 	add("102", "换个问题，房东扣押金", status.Answered)
-	if len(summary) != 1 || summary[0].MessageID != "102" {
-		t.Fatalf("stale matter: %v", summary)
+	if summary[len(summary)-1].MessageID != "102" || summary[0].MessageID != "1" {
+		t.Fatalf("lost source history on switch: %v", summary)
 	}
 }

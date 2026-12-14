@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
-	"regexp"
-	"strings"
 
 	"LawQuery/internal/logic/agent"
 	"LawQuery/internal/status"
@@ -14,25 +12,6 @@ import (
 )
 
 const maxWebCalls = 2
-
-var workLocation = regexp.MustCompile("上班|工作地|工作在|工作地点|务工|打工|用工地|劳动合同履行地|在.{2,8}工作")
-var homeOnly = regexp.MustCompile("户籍|老家|籍贯|我是.{2,5}人")
-
-func locationContext(current string, history []Turn) string {
-	if homeOnly.MatchString(current) && !workLocation.MatchString(current) {
-		return ""
-	}
-	if workLocation.MatchString(current) {
-		return current
-	}
-	if len(history) > 0 && history[len(history)-1].Result.Route == RouteAgent {
-		last := history[len(history)-1]
-		if workLocation.MatchString(last.Message) {
-			return current + " " + last.Message
-		}
-	}
-	return current
-}
 
 func (s *runState) webTool() agent.Tool {
 	schema, _ := json.Marshal(map[string]any{
@@ -51,9 +30,6 @@ func (s *runState) webSearch(ctx context.Context, args json.RawMessage) (json.Ra
 	var in struct{ Subject, Region string }
 	if json.Unmarshal(args, &in) != nil || s.webCalls >= maxWebCalls {
 		return nil, agent.Rejection{Code: status.InvalidArguments, Hint: "本轮联网次数已用完，按已有证据提交。"}
-	}
-	if in.Region != "全国" && !strings.Contains(s.regionContext, in.Region) {
-		return nil, agent.Rejection{Code: status.InvalidArguments, Hint: "请先确认实际办理地，不得从户籍推断用工地。"}
 	}
 	s.webCalls++
 	if s.emit != nil && s.emit.Enabled() {

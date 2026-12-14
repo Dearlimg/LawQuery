@@ -13,21 +13,24 @@ import (
 )
 
 const (
-	mixedNotice       = "可以先按时间整理已有记录，区分双方约定、已经发生的事和你希望解决的问题。"
+	mixedNotice       = "部分内容缺少可核实的依据，暂时无法确认。"
 	uncheckedNotice   = "这部分未完成原文核对，暂不提供结论。"
 	unsupportedNotice = "这部分缺少直接支持结论的法条。"
-	maxConditionRunes = 80
-	minAnchorRunes    = 2
+
+	minAnchorRunes = 2
 )
 
 type reviewClaim struct {
-	Index int      `json:"index"`
-	Text  string   `json:"text"`
-	IDs   []string `json:"citation_ids"`
+	Question bool     `json:"clarification,omitempty"`
+	Index    int      `json:"index"`
+	Text     string   `json:"text"`
+	IDs      []string `json:"citation_ids"`
 }
 
 type reviewInput struct {
-	TaskHint string `json:"task_hint,omitempty"`
+	Retained []string   `json:"already_verified,omitempty"`
+	Findings []judgment `json:"findings,omitempty"`
+
 	audit    *validationAudit
 	Feedback []string             `json:"validation_failures,omitempty"`
 	Question string               `json:"question"`
@@ -42,6 +45,7 @@ type passageQuote struct {
 }
 
 type judgment struct {
+	Reason  string         `json:"reason,omitempty"`
 	Index   int            `json:"index"`
 	Verdict string         `json:"verdict"`
 	Quotes  []passageQuote `json:"quotes"`
@@ -57,7 +61,7 @@ func reviewTool() agent.Tool {
         "checks":{"type":"array","minItems":1,"maxItems":%d,"items":{
         "type":"object","additionalProperties":false,"required":["index","verdict","quotes","facts"],"properties":{
         "index":{"type":"integer","minimum":0,"maximum":%d},
-        "verdict":{"enum":["rule","applied","missing_fact","missing_condition","wrong_scope","unsupported","unrelated","mixed"]},
+        "reason":{"type":"string","maxLength":180},"verdict":{"enum":["question","rule","applied","missing_fact","missing_condition","wrong_scope","unsupported","unrelated","mixed"]},
         "quotes":{"type":"array","maxItems":%d,"items":{"type":"object","additionalProperties":false,
             "required":["id","quote"],"properties":{"id":{"type":"string"},"quote":{"type":"string","minLength":2}}}},
         "facts":{"type":"array","items":{"type":"string","minLength":2}}
@@ -69,13 +73,17 @@ func reviewTool() agent.Tool {
 	}
 }
 
+func reviewable(i Issue) bool {
+	return i.Status == status.Answered || i.Status == status.NeedsClarification
+}
+
 func (s *runState) reviewData(m matterState, issues []Issue) reviewInput {
 	in := reviewInput{audit: s.audit, Question: s.question, Matter: m, Statutes: make(map[string]candidate)}
 	for i, item := range issues {
-		if item.Status != status.Answered {
+		if !reviewable(item) {
 			continue
 		}
-		claim := reviewClaim{Index: i, Text: item.Text, IDs: []string{}}
+		claim := reviewClaim{Question: item.Status == status.NeedsClarification, Index: i, Text: item.Text, IDs: []string{}}
 		for _, id := range item.CitationIDs {
 			doc := s.byID[id]
 			if s.read[id] && doc.DocumentType == corpus.DocumentStatute {
@@ -94,8 +102,7 @@ func (in reviewInput) anchored(claim reviewClaim, q passageQuote) bool {
 		strings.Contains(in.Statutes[q.ID].Excerpt, quote)
 }
 
-// Before a correction the reports are still useful background, but cannot
-// establish a prerequisite for a definite application on their own.
+// Check provenance only. The reviewer evaluates supersession and modality.
 func (in reviewInput) reported(fact string) bool {
 	if len([]rune(strings.TrimSpace(fact))) < minAnchorRunes {
 		return false
@@ -103,17 +110,12 @@ func (in reviewInput) reported(fact string) bool {
 	if strings.Contains(in.Question, fact) {
 		return true
 	}
-	if correction.MatchString(in.Question) {
-		return false
-	}
 	for i := len(in.Matter.Events) - 1; i >= 0; i-- {
 		event := in.Matter.Events[i]
 		if strings.Contains(event.Text, fact) {
 			return true
 		}
-		if event.Correction {
-			break
-		}
+
 	}
 	return false
 }
@@ -123,6 +125,12 @@ func (in reviewInput) supported(claim reviewClaim, j judgment) bool {
 }
 
 func (in reviewInput) reason(claim reviewClaim, j judgment) string {
+	if j.Verdict == "question" {
+		if claim.Question && len(claim.IDs) == 0 && len(j.Quotes) == 0 && len(j.Facts) == 0 {
+			return "accepted"
+		}
+		return "invalid_verdict"
+	}
 	switch j.Verdict {
 	case "mixed", "wrong_scope", "missing_fact", "missing_condition", "unsupported", "unrelated":
 		return j.Verdict
@@ -185,32 +193,11 @@ func (in reviewInput) apply(issues []Issue, result judgments) []reviewClaim {
 		item := &issues[claim.Index]
 		item.CitationIDs = []string{}
 		item.Status = status.InsufficientEvidence
-		switch j.Verdict {
-		case "missing_fact", "missing_condition":
-			item.Text = "你可以补充事情发生的时间、双方的约定和目前的进展，方便进一步判断。"
-			for _, q := range j.Quotes {
-				if !in.anchored(claim, q) || len([]rune(q.Quote)) > maxConditionRunes {
-					continue
-				}
-				if j.Verdict == "missing_fact" {
-					item.Status = status.NeedsClarification
-					item.Text = "条文提到“" + q.Quote + "”。你的情况符合这一点吗？"
-				} else {
-					item.Text = "还需核对条文中的条件或例外：“" + q.Quote + "”。暂时不能确认这条规定适用。"
-				}
-				break
-			}
-		case "wrong_scope":
-			item.Text = "你和对方是什么关系？这会影响适用的规定。"
-		case "mixed":
-			item.Text = mixedNotice
-			retry = append(retry, claim)
-		case "unsupported", "unrelated":
-			item.Text = unsupportedNotice
-		default:
+		retry = append(retry, claim)
+		item.Text = unsupportedNotice
+		if j.Verdict == "" || j.Verdict == "rule" || j.Verdict == "applied" {
 			item.Status = status.NeedsReview
 			item.Text = uncheckedNotice
-			retry = append(retry, claim)
 		}
 	}
 	return retry
@@ -227,7 +214,7 @@ func (in reviewInput) fit(limits agent.Limits, tool agent.Definition) (agent.Tur
 	var sent []reviewClaim
 	quotes := 0
 	for _, claim := range in.Claims {
-		if len(sent) > 0 && (quotes+len(claim.IDs))*reviewTokensPerCitation > limits.MaxOutput {
+		if len(sent) > 0 && (quotes+max(1, len(claim.IDs)))*reviewTokensPerCitation > limits.MaxOutput {
 			continue
 		}
 		batch := in
@@ -248,7 +235,7 @@ func (in reviewInput) fit(limits agent.Limits, tool agent.Definition) (agent.Tur
 		}
 		turn.Question = msg
 		sent = batch.Claims
-		quotes += len(claim.IDs)
+		quotes += max(1, len(claim.IDs))
 	}
 	return turn, sent
 }
@@ -273,7 +260,7 @@ func (in reviewInput) collect(sent []reviewClaim, batch judgments, checked *judg
 			reason = "duplicate_index"
 		}
 		in.audit.record(claim.Index, reason, len(claim.IDs), len(j.Quotes))
-		if count != 1 || ((j.Verdict == "rule" || j.Verdict == "applied") && reason != "accepted") {
+		if count != 1 || ((j.Verdict == "rule" || j.Verdict == "applied" || j.Verdict == "question") && reason != "accepted") {
 			retry = append(retry, claim)
 			continue
 		}
@@ -291,8 +278,11 @@ func (s *Service) review(
 	var checked judgments
 	var total agent.Result
 	tool := reviewTool()
-	const maxReviewPasses = 2
-	for pass := 0; pass < maxReviewPasses && len(input.Claims) > 0; pass++ {
+	// Limit retries per claim. A later batch deserves the same chance
+	// to correct an invalid anchor as the first one.
+	attempted := map[int]bool{}
+	retriedBatch := false
+	for pass := 0; len(input.Claims) > 0; pass++ {
 		limits := s.limits
 		if draft.ModelCalls+total.ModelCalls >= limits.ModelCalls {
 			if pass == 0 {
@@ -331,6 +321,13 @@ func (s *Service) review(
 		if run.StopReason == status.Completed && json.Unmarshal(run.Answer, &batch) != nil {
 			run.StopReason = status.InvalidModelOutput
 		}
+		if run.StopReason == status.InvalidModelOutput && len(sent) > 1 && !retriedBatch {
+			// No usable verdict was returned. Retry the protocol once within the same budget.
+			retriedBatch = true
+			input.Feedback = append(slices.Clone(input.Feedback), "invalid_review_format")
+			total.StopReason = run.StopReason
+			continue
+		}
 		if run.StopReason != status.Completed {
 			if len(checked.Checks) == 0 {
 				total.StopReason = run.StopReason
@@ -344,7 +341,15 @@ func (s *Service) review(
 		pending := slices.DeleteFunc(slices.Clone(input.Claims), func(c reviewClaim) bool {
 			return slices.ContainsFunc(sent, func(sc reviewClaim) bool { return sc.Index == c.Index })
 		})
-		input.Claims = append(pending, retry...)
+		for _, c := range retry {
+			if attempted[c.Index] {
+				input.audit.record(c.Index, "unverified", len(c.IDs))
+				continue
+			}
+			attempted[c.Index] = true
+			pending = append(pending, c)
+		}
+		input.Claims = pending
 		if len(retry) > 0 && input.audit != nil {
 			input.Feedback = input.audit.failures
 		}

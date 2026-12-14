@@ -69,7 +69,7 @@ func TestCalculationUsesCurrentFactsAndRendersVerifiedResult(t *testing.T) {
 				t.Fatalf("expected current explicit amounts in message order: %+v", facts)
 			}
 			return invoke("math", "calculate_values", fmt.Sprintf(`{
-				"issue_id":"refund","operation":"sum_amounts","fact_ids":[%q,%q,%q]}`,
+				"issue_id":"refund","operation":"sum_amounts","confirmed_cny":true,"fact_ids":[%q,%q,%q]}`,
 				facts[0].ID, facts[1].ID, facts[2].ID)), nil
 		case 2:
 			var result struct {
@@ -123,7 +123,7 @@ func TestCalculationRejectsInvalidInputsAndHandlesDateRange(t *testing.T) {
 	tests := []struct {
 		name, message, operation, wanted string
 		facts                            int
-		unknown, duplicate               bool
+		unknown, duplicate, unconfirmed  bool
 	}{
 		{name: "leap day", message: "从2024年2月28日到2024-03-01", operation: "calendar_days_between", facts: 2, wanted: "2"},
 		{name: "same day", message: "从2024-02-29到2024-02-29", operation: "calendar_days_between", facts: 2, wanted: "0"},
@@ -139,10 +139,10 @@ func TestCalculationRejectsInvalidInputsAndHandlesDateRange(t *testing.T) {
 		{name: "minimum signed amount", message: "-92233720368547758.08元、0元", operation: "sum_amounts", facts: 2, wanted: "-92233720368547758.08"},
 		{name: "large offsetting inputs", message: "92233720368547758.07元、1元、-1元", operation: "sum_amounts", facts: 3, wanted: "92233720368547758.07"},
 		{name: "below zero", message: "-1元、0.95元", operation: "sum_amounts", facts: 2, wanted: "-0.05"},
-		{name: "ambiguous formats", message: "约100元、200元左右、10-20元、1e2元、2.345元、2,000元、- 8元", operation: "sum_amounts"},
-		{name: "foreign currency", message: "100美元、USD 200元、300元和400元", operation: "sum_amounts"},
-		{name: "foreign yuan prefix", message: "港币100元和200元", operation: "sum_amounts"},
-		{name: "amount range", message: "100元至200元", operation: "sum_amounts"},
+		{name: "ambiguous formats", message: "约100元、200元左右、10-20元、1e2元、2.345元、2,000元、- 8元", operation: "sum_amounts", facts: 2, unconfirmed: true},
+		{name: "foreign currency", message: "100美元、USD 200元、300元和400元", operation: "sum_amounts", facts: 2, unconfirmed: true},
+		{name: "foreign yuan prefix", message: "港币100元和200元", operation: "sum_amounts", facts: 2, unconfirmed: true},
+		{name: "amount range", message: "100元至200元", operation: "sum_amounts", facts: 2, unconfirmed: true},
 		{name: "hyphenated amount range", message: "100元-200元、500元", operation: "sum_amounts", facts: 1},
 		{name: "mixed digits", message: "２10元和５20元", operation: "sum_amounts"},
 	}
@@ -170,7 +170,7 @@ func TestCalculationRejectsInvalidInputsAndHandlesDateRange(t *testing.T) {
 					}
 					encoded, _ := json.Marshal(ids)
 					return invoke("test", "calculate_values", fmt.Sprintf(`{
-						"issue_id":"test","operation":%q,"fact_ids":%s}`, tt.operation, encoded)), nil
+						"issue_id":"test","operation":%q,"confirmed_cny":%t,"fact_ids":%s}`, tt.operation, !tt.unconfirmed, encoded)), nil
 				}
 				reply := req.Messages[len(req.Messages)-1]
 				if tt.wanted == "" {
@@ -201,7 +201,7 @@ func TestCalculationCannotAttachToAnotherIssueOrRun(t *testing.T) {
 		state.mathFacts[fact.ID] = fact
 	}
 	encoded, err := state.calculate(t.Context(), json.RawMessage(fmt.Sprintf(`{
-		"issue_id":"refund","operation":"sum_amounts","fact_ids":[%q,%q]}`, facts[0].ID, facts[1].ID)))
+		"issue_id":"refund","operation":"sum_amounts","confirmed_cny":true,"fact_ids":[%q,%q]}`, facts[0].ID, facts[1].ID)))
 	if err != nil {
 		t.Fatal(err)
 	}

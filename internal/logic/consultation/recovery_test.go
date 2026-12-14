@@ -99,7 +99,7 @@ func TestConciseRecoveryWithReadEvidenceOnly(t *testing.T) {
 		case 4:
 			return invoke("audit", "review_issues", `{"checks":[{"index":0,"verdict":"unsupported","quotes":[],"facts":[]}]}`), nil
 		case 5:
-			if len(req.Tools) != 1 || req.Tools[0].Name != submitAnswer || len(req.Messages) != 2 || includes(req.Messages[1].Content, "未读干扰", "一定能") || !strings.Contains(req.Messages[1].Content, "当事人可以申请调解") {
+			if len(req.Tools) < 2 || req.Tools[0].Name != submitAnswer || len(req.Messages) != 2 || includes(req.Messages[1].Content, "未读干扰") || !strings.Contains(req.Messages[1].Content, "当事人可以申请调解") {
 				t.Fatal(req.Messages)
 			}
 			return invoke("new", submitAnswer, `{"issues":[{"status":"answered","text":"可以申请调解。","citation_ids":["a"]}]}`), nil

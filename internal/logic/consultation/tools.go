@@ -30,24 +30,22 @@ const (
 type runState struct {
 	audit *validationAudit
 
-	target                  *reviewClaim
-	retriedAnswer           bool
-	partial                 []Issue
-	firstTool               bool
-	web                     *officialweb.Client
-	links                   []officialweb.Reference
-	question, regionContext string
-	webCalls                int
-	source                  Corpus
-	snapshot                corpus.Snapshot
-	byQuery                 map[string][]corpus.Citation
-	byID                    map[string]corpus.Citation
-	read                    map[string]bool
-	order                   []string
-	mathFacts               map[string]calculationFact
-	calculations            map[string]calculation
-	emit                    *Emitter
-	querySeq                int
+	warn         func()
+	partial      []Issue
+	web          *officialweb.Client
+	links        []officialweb.Reference
+	question     string
+	webCalls     int
+	source       Corpus
+	snapshot     corpus.Snapshot
+	byQuery      map[string][]corpus.Citation
+	byID         map[string]corpus.Citation
+	read         map[string]bool
+	order        []string
+	mathFacts    map[string]calculationFact
+	calculations map[string]calculation
+	emit         *Emitter
+	querySeq     int
 }
 
 func newRunState(source Corpus, snapshot corpus.Snapshot, emit ...*Emitter) *runState {
@@ -63,7 +61,9 @@ func newRunState(source Corpus, snapshot corpus.Snapshot, emit ...*Emitter) *run
 	}
 }
 
-func (s *runState) tools() []agent.Tool {
+func (s *runState) tools() []agent.Tool { return s.toolsWithCapacity(maxIssues) }
+
+func (s *runState) toolsWithCapacity(capacity int) []agent.Tool {
 
 	tools := []agent.Tool{
 		{
@@ -98,7 +98,7 @@ func (s *runState) tools() []agent.Tool {
 				Parameters: json.RawMessage(fmt.Sprintf(`{
 					"type":"object","additionalProperties":false,"required":["issue_id","operation","fact_ids"],
 					"properties":{"issue_id":{"type":"string","minLength":1,"maxLength":%d},
-						"operation":{"enum":[%q,%q]},"fact_ids":{"type":"array","minItems":2,"maxItems":%d,
+						"confirmed_cny":{"type":"boolean"},"operation":{"enum":[%q,%q]},"fact_ids":{"type":"array","minItems":2,"maxItems":%d,
 						"uniqueItems":true,"items":{"type":"string"}}}}`,
 					maxIssueIDRunes, calendarDays, sumAmounts, maxMathFacts)),
 			},
@@ -109,7 +109,7 @@ func (s *runState) tools() []agent.Tool {
 				Name: submitAnswer, Description: submitDescription,
 				Parameters: json.RawMessage(fmt.Sprintf(`{
 					"type":"object","additionalProperties":false,"required":["issues"],
-					"properties":{"issues":{"type":"array","minItems":1,"maxItems":%d,"items":{
+					"properties":{"note":{"type":"string","maxLength":180},"issues":{"type":"array","minItems":1,"maxItems":%d,"items":{
 						"type":"object","additionalProperties":false,"required":["status","text","citation_ids"],
 						"properties":{"topic":{"enum":["labor","injury","rental","contract","family","inheritance","property","personality","civil_general","tort"]},"status":{"enum":[%q,%q,%q,%q,%q]},
 							"text":{"type":"string","maxLength":%d},
@@ -118,12 +118,32 @@ func (s *runState) tools() []agent.Tool {
 							"issue_id":{"type":"string","minLength":1,"maxLength":%d},
 							"calculation_ids":{"type":"array","maxItems":%d,"uniqueItems":true,"items":{"type":"string"}}}
 					}}}
-				}`, maxIssues, status.Answered, status.NeedsClarification, status.NeedsReview,
+				}`, capacity, status.Answered, status.NeedsClarification, status.NeedsReview,
 					status.OutOfScope, status.InsufficientEvidence, maxIssueRunes, maxCitations,
 					maxIssueIDRunes, maxCalculations)),
 			},
 			Run: s.submit, Terminal: true,
 		},
+	}
+	if s.warn != nil {
+		tools = append(tools, agent.Tool{
+			Definition: agent.Definition{
+				Name:        "signal_danger",
+				Description: "确认当前现实危险时立即提示避险。quote 逐字摘取本轮明确报告现实危险或升级的完整原话，保留条件词。仅设想、回顾或不确定时不调用，在正文给条件式建议。",
+				Parameters:  json.RawMessage(`{"type":"object","additionalProperties":false,"required":["quote","assessment"],"properties":{"quote":{"type":"string","minLength":2},"assessment":{"enum":["ongoing","hypothetical","uncertain","resolved"]}}}`),
+			},
+			Run: func(_ context.Context, raw json.RawMessage) (json.RawMessage, error) {
+				var input struct{ Quote, Assessment string }
+				if json.Unmarshal(raw, &input) != nil || !strings.Contains(s.question, input.Quote) {
+					return nil, agent.Rejection{Code: status.InvalidArguments}
+				}
+				if input.Assessment != "ongoing" {
+					return json.RawMessage(`{"shown":false}`), nil
+				}
+				s.warn()
+				return json.RawMessage(`{"shown":true}`), nil
+			},
+		})
 	}
 	if s.web != nil {
 		tools = append(tools, s.webTool())
@@ -266,6 +286,7 @@ func (s *runState) markRead(result json.RawMessage) {
 }
 
 type submittedAnswer struct {
+	Note   string  `json:"note,omitempty"`
 	Issues []Issue `json:"issues"`
 }
 
@@ -302,6 +323,7 @@ func (s *runState) correction(problem string) agent.Rejection {
 
 func (s *runState) submit(_ context.Context, args json.RawMessage) (json.RawMessage, error) {
 	var input struct {
+		Note   string `json:"note"`
 		Issues []struct {
 			Issue
 			Gap            string   `json:"gap"`
@@ -315,7 +337,7 @@ func (s *runState) submit(_ context.Context, args json.RawMessage) (json.RawMess
 	s.partial = []Issue{}
 
 	var problem string
-	answer := submittedAnswer{Issues: make([]Issue, 0, len(input.Issues))}
+	answer := submittedAnswer{Note: shortReport(input.Note), Issues: make([]Issue, 0, len(input.Issues))}
 	issueIDs := make(map[string]bool)
 
 	for index, submitted := range input.Issues {
@@ -375,30 +397,10 @@ func (s *runState) submit(_ context.Context, args json.RawMessage) (json.RawMess
 		// Retry the entire submission first. Only independently validated issues
 		// can survive a failed correction, never text from the invalid issue.
 		s.cleanAnswer(&answer)
-		if overallStatus(answer.Issues) == status.Answered {
+		if slices.ContainsFunc(answer.Issues, reviewable) {
 			s.partial = answer.Issues
 		}
 		return nil, s.correction(problem)
-	}
-	if !s.retriedAnswer && !slices.ContainsFunc(answer.Issues, func(i Issue) bool {
-		return i.Status != status.InsufficientEvidence
-	}) {
-		switch {
-		case s.firstTool:
-			s.retriedAnswer = true
-			return nil, agent.Rejection{Code: status.InvalidArguments, Hint: "本轮尚未检索。请先检索核心问题并读取相关原文，再判断是否缺少依据。"}
-		case len(s.read) == 0 && slices.ContainsFunc(s.order, func(id string) bool {
-			return s.byID[id].DocumentType == corpus.DocumentStatute
-		}):
-			s.retriedAnswer = true
-			return nil, agent.Rejection{Code: status.InvalidArguments, Hint: "只有预览，尚未读取法条。请用 get_evidence 查阅直接相关候选。没有匹配的条文时说明下一步可补充的事实。"}
-		}
-	}
-	if !s.retriedAnswer && len(s.read) > 0 && !slices.ContainsFunc(answer.Issues, func(i Issue) bool {
-		return i.Status != status.InsufficientEvidence && i.Status != status.NeedsClarification
-	}) {
-		s.retriedAnswer = true
-		return nil, agent.Rejection{Code: status.InvalidArguments, Hint: "已有相关原文时先回答能确定的部分，不要只追问。请重新核对已读法条，用短句回答原问题。删除无依据的附加条件，只保留可引用的结论。确实缺依据时只提交原问题对应的缺口。"}
 	}
 	s.cleanAnswer(&answer)
 	return json.Marshal(answer)

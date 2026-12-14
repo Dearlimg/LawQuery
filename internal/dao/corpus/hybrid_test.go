@@ -23,7 +23,7 @@ func TestHybridRankAndScope(t *testing.T) {
 		t.Fatalf("topic leak %v", hits)
 	}
 	one, two, three := Citation{ID: "1"}, Citation{ID: "2"}, Citation{ID: "3"}
-	hits := fuse("仲裁", []Citation{two, one}, []Citation{three, one})
+	hits := fusionPool([]Citation{two, one}, []Citation{three, one})
 	if len(hits) != 3 || hits[0].ID != "1" {
 		t.Errorf("fusion %v", hits)
 	}
@@ -39,21 +39,14 @@ func TestRelatedRules(t *testing.T) {
 	}
 }
 
-func TestAdaptiveResults(t *testing.T) {
+func TestFusionDoesNotUseLiteralAnswerHeuristics(t *testing.T) {
 	docs := []Citation{}
 	for _, id := range "abcdefghijkl" {
-		docs = append(docs, Citation{ID: string(id), Excerpt: "其他内容"})
+		docs = append(docs, Citation{ID: string(id), Excerpt: "同义表述"})
 	}
-	if got := len(fuse("拖欠工资", docs)); got != baseResults {
-		t.Fatalf("weak tail retained: %d", got)
-	}
-	for i := range 7 {
-		docs[i].Excerpt = "拖欠劳动者工资"
-	}
-	if got := len(fuse("拖欠工资", docs)); got != 7 {
-		t.Fatalf("lost relevant matches: %d", got)
-	}
-	if got := len(fuse("拖欠工资", docs, docs)); got != MaxSearchResults {
-		t.Fatalf("cross-lane cap: %d", got)
+	docs[5].Excerpt = "拖欠工资"
+	got := topCandidates(fusionPool(docs))
+	if len(got) != MaxSearchResults || got[0].ID != "a" || got[5].ID != "f" {
+		t.Fatalf("post-filter changed retrieval ranking: %v", got)
 	}
 }

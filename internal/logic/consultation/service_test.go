@@ -140,7 +140,7 @@ func TestFollowupKeepsCurrentQuestionAndRecentAssistantContext(t *testing.T) {
 				got = append(got, message.Content)
 			}
 		}
-		want := []string{"哪一天交付？", "1. 合同文本。\n2. 催告送达回执。联系 [已隐去]。"}
+		want := []string{"较早的结论\n哪一天交付？", "1. 合同文本。\n2. 催告送达回执。联系 [已隐去]。"}
 		if !slices.Equal(got, want) {
 			t.Fatalf("assistant context = %q, want %q", got, want)
 		}

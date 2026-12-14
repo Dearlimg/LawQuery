@@ -3,7 +3,6 @@ package consultation
 import (
 	"context"
 	"encoding/json"
-	"slices"
 	"strings"
 	"testing"
 
@@ -15,13 +14,7 @@ import (
 func TestWageFollowupsAndMixedEvidence(t *testing.T) {
 	history := []Turn{}
 	for _, question := range []string{"公司拖欠工资，我可以怎么处理？", "我需要准备什么材料吗", "身份证要带吗"} {
-		if got := consultationTopics(question, history); !slices.Equal(got, []string{"labor"}) {
-			t.Fatalf("%s routed to %v", question, got)
-		}
 		history = append(history, Turn{Message: question, Result: Result{Route: RouteAgent}})
-	}
-	if got := consultationTopics("房东不退押金", history); !slices.Equal(got, []string{"rental"}) {
-		t.Fatalf("topic change routed to %v", got)
 	}
 	source := &corpusFixture{found: []corpus.Citation{
 		{ID: "pay", Topic: "labor", DocumentType: corpus.DocumentStatute, Excerpt: "支付劳动报酬"},
@@ -54,7 +47,7 @@ func TestWageFollowupsAndMixedEvidence(t *testing.T) {
 	input := Input{Message: "如果我要工资被老板打了怎么办"}
 	result, code := New(model, source, agent.DefaultLimits(), nil).Run(t.Context(), input, history)
 	if code != status.OK || calls != 4 || len(result.Issues) != 2 || result.Issues[0].Topic != "injury" ||
-		len(result.Citations) != 2 || !strings.Contains(result.SafetyNotice, "110") {
+		len(result.Citations) != 2 || result.SafetyNotice != "" {
 		t.Fatalf("unexpected mixed answer: %+v, code %s, calls %d", result, code, calls)
 	}
 }
@@ -98,7 +91,7 @@ func TestNoMandatoryInferredTopic(t *testing.T) {
 	}
 }
 
-func TestSafetyNoticeSurvivesUnavailableCorpus(t *testing.T) {
+func TestUnavailableCorpusDoesNotInferDanger(t *testing.T) {
 	model := modelFunc(func(context.Context, agent.Request) (agent.Response, error) {
 		t.Fatal("model should not run without a corpus")
 		return agent.Response{}, nil
@@ -111,7 +104,7 @@ func TestSafetyNoticeSurvivesUnavailableCorpus(t *testing.T) {
 	})
 	service := New(model, nil, agent.DefaultLimits(), nil)
 	result, code := service.RunWithEvents(t.Context(), Input{Message: "讨薪被老板打了怎么办"}, nil, emit)
-	if code != status.CorpusUnavailable || result.SafetyNotice != notice || !strings.Contains(notice, "110") {
-		t.Fatalf("missing safety guidance: %+v / %q", result, notice)
+	if code != status.CorpusUnavailable || result.SafetyNotice != "" || notice != "" {
+		t.Fatalf("unexpected automatic classification: %+v / %q", result, notice)
 	}
 }

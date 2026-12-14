@@ -36,8 +36,8 @@ func TestFeedbackStaysWithLatestQuestionAfterRetrievalOnly(t *testing.T) {
 			return agent.Response{}, context.DeadlineExceeded
 		})
 		r, _ := New(model, &corpusFixture{}, agent.DefaultLimits(), nil).Run(t.Context(), Input{Message: step.message}, history)
-		if step.question == injury && r.SafetyNotice == "" {
-			t.Fatal("lost injury context")
+		if step.question == injury && r.SafetyNotice != "" {
+			t.Fatal("hypothesis triggered emergency")
 		}
 		history = append(history, Turn{Message: step.message, Result: Result{Route: RouteAgent}})
 		if step.question != injury {
@@ -95,27 +95,14 @@ func TestPartialAnswerAfterInvalidCitationAndModelBudget(t *testing.T) {
 	}
 }
 
-func TestEarlyAbstentionRetriesSearch(t *testing.T) {
+func TestAgentCanReportGapWithoutForcedSearch(t *testing.T) {
 	calls := 0
 	model := modelFunc(func(_ context.Context, req agent.Request) (agent.Response, error) {
 		calls++
-		switch calls {
-		case 1:
-			return invoke("early", submitAnswer, `{"issues":[{"status":"insufficient_evidence","text":"","citation_ids":[]}]}`), nil
-		case 2:
-			return invoke("s", searchStatutes, `{"query":"公司拖欠工资"}`), nil
-		case 3:
-			return invoke("read", getEvidence, `{"id":"source-1"}`), nil
-		default:
-			return invoke("done", submitAnswer, `{"issues":[
-            {"status":"answered","text":"合成测试内容","citation_ids":["source-1"]},
-            {"status":"insufficient_evidence","text":"","gap":"other_costs","citation_ids":[]},
-            {"status":"insufficient_evidence","text":"","gap":"legal_aid","citation_ids":[]}
-        ]}`), nil
-		}
+		return invoke("gap", submitAnswer, `{"issues":[{"status":"insufficient_evidence","text":"","gap":"location","citation_ids":[]}]}`), nil
 	})
-	r, _ := New(model, &corpusFixture{}, agent.DefaultLimits(), nil).Run(t.Context(), Input{Message: wageJourney[0]}, nil)
-	if calls != 4 || r.Status != status.Answered || len(r.Issues) != 3 {
+	r, _ := New(model, &corpusFixture{}, agent.DefaultLimits(), nil).WithApplicabilityReview().Run(t.Context(), Input{Message: "本地窗口地址能核实吗"}, nil)
+	if calls != 1 || r.Status != status.InsufficientEvidence || !strings.Contains(r.Issues[0].Text, "地址") {
 		t.Fatal(calls, r)
 	}
 }

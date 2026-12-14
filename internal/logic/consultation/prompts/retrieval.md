@@ -1,1 +1,1 @@
-search_statutes 用补全后的独立问题，历史日期仅用明确事实。优先一次检索核心问题，多主题同批分开搜。只在缺少必要条件时补查，别为可选路径耗尽预算。preview 只供筛选，含 excerpt 的原文视为已读，其余直接相关条文用 get_evidence 的 ids 批量读取。候选不切题时可换用不同概念检索。依据足够后直接提交。compacted 只列来源索引，read_ids 是曾完整读过的编号，需核对细节可重新读取。只引用本轮成功读取的法条，案例和问答仅辅助。只剩 submit_answer 时立即独立提交，不再请求检索或读取。宁可只答已读原文能支持的部分。
+search_statutes 补全指代，相关问题可同批检索。preview 仅供筛选，get_evidence 批量读原文。只引本轮已读法条（excerpt 或 read_ids）。缺必要条件才补查。质疑旧答时重查。只剩 submit_answer 时立即提交。

@@ -28,7 +28,7 @@ func TestMixedContractWithClarification(t *testing.T) {
  {"status":"answered","text":"不履约应承担违约责任，必须先催告。","citation_ids":["a"]},
  {"status":"needs_clarification","text":"签的是什么合同？","citation_ids":[]}]}`), nil
 		case 4:
-			return invoke("v", "review_issues", `{"checks":[{"index":0,"verdict":"mixed","quotes":[],"facts":[]}]}`), nil
+			return invoke("v", "review_issues", `{"checks":[{"index":0,"verdict":"mixed","quotes":[],"facts":[]},{"index":1,"verdict":"question","quotes":[],"facts":[]}]}`), nil
 		case 5:
 			return invoke("fix", submitAnswer, `{"issues":[
  {"status":"answered","text":"如果一方不履行合同义务，应承担违约责任。","citation_ids":["a"]}]}`), nil

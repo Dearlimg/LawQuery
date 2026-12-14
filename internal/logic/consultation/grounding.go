@@ -1,15 +1,8 @@
 package consultation
 
 import (
-	"slices"
-	"strings"
-
 	"LawQuery/internal/status"
 )
-
-func includes(text string, words ...string) bool {
-	return slices.ContainsFunc(words, func(w string) bool { return strings.Contains(text, w) })
-}
 
 func (s *runState) cleanAnswer(a *submittedAnswer) {
 	seen := map[string]bool{}

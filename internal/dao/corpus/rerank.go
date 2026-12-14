@@ -18,7 +18,7 @@ func (r *Repository) WithReranker(ranker Reranker) *Repository {
 }
 
 func (r *Repository) rankCandidates(ctx context.Context, keyword string, lists ...[]Citation) ([]Citation, error) {
-	pool, lanes := fusionPool(keyword, lists...)
+	pool := fusionPool(lists...)
 	if r.ranker != nil && len(pool) > 1 {
 		start := time.Now()
 		hits, err := rerankPool(ctx, r.ranker, keyword, pool)
@@ -31,7 +31,7 @@ func (r *Repository) rankCandidates(ctx context.Context, keyword string, lists .
 			return hits, nil
 		}
 	}
-	return adaptive(keyword, pool, lanes), nil
+	return topCandidates(pool), nil
 }
 
 func rerankPool(ctx context.Context, ranker Reranker, keyword string, pool []Citation) ([]Citation, error) {

@@ -33,7 +33,7 @@ func TestIndependentConclusions(t *testing.T) {
 					}
 					return invoke("v", "review_issues", `{"checks":[{"index":0,"verdict":"mixed","quotes":[],"facts":[]}]}`), nil
 				case 5:
-					if req.Tools[0].Name != "submit_answer" || strings.Contains(req.Messages[1].Content, extra) || !strings.Contains(req.Messages[1].Content, "mixed") {
+					if req.Tools[0].Name != "submit_answer" || !strings.Contains(req.Messages[1].Content, extra) || !strings.Contains(req.Messages[1].Content, "mixed") {
 						t.Fatal(req.Messages)
 					}
 					return invoke("fix", submitAnswer, `{"issues":[{"status":"answered","text":"可以申请调解。","citation_ids":["a"]}]}`), nil
@@ -64,13 +64,13 @@ func TestIndependentConclusions(t *testing.T) {
 
 func TestDocumentFollowups(t *testing.T) {
 	for _, q := range []string{"我要携带什么证件？", "需要准备哪些证明材料", "要带什么证件", "我得提交哪些材料？"} {
-		if !isFollowup(q) {
+		if turn := modelTurn(q, []Turn{{Message: "公司欠薪", Result: Result{Route: RouteAgent}}}, nil, nil); turn.Question.Content != q || len(turn.History) == 0 {
 			t.Error(q)
 		}
 	}
 }
 
-func TestPartialRepairOnlyMissingSource(t *testing.T) {
+func TestRepairReceivesIndexedFeedback(t *testing.T) {
 	source := &corpusFixture{found: []corpus.Citation{
 		{ID: "a", Topic: "rental", DocumentType: corpus.DocumentStatute, Excerpt: "当事人可以申请调解。"},
 		{ID: "b", Topic: "rental", DocumentType: corpus.DocumentStatute, Excerpt: "当事人可以提起诉讼。"},
@@ -89,7 +89,7 @@ func TestPartialRepairOnlyMissingSource(t *testing.T) {
 			return invoke("v", "review_issues", `{"checks":[{"index":0,"verdict":"rule","quotes":[{"id":"a","quote":"申请调解"}],"facts":[]},{"index":1,"verdict":"mixed","quotes":[],"facts":[]}]}`), nil
 		case 5:
 			payload := req.Messages[1].Content
-			if includes(payload, "申请调解", "30日") || !strings.Contains(payload, "提起诉讼") || !strings.Contains(payload, "mixed") || !strings.Contains(payload, "单个结论") {
+			if !includes(payload, "30日") || !strings.Contains(payload, "提起诉讼") || !strings.Contains(payload, "mixed") || !strings.Contains(payload, "findings") {
 				t.Fatal(payload)
 			}
 			return invoke("fix", submitAnswer, `{"issues":[{"status":"answered","text":"可以起诉。","citation_ids":["b"]}]}`), nil

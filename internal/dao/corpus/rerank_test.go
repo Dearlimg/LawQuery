@@ -30,7 +30,7 @@ func TestRerankBeforeTruncation(t *testing.T) {
 func TestRerankFallback(t *testing.T) {
 	docs := []Citation{{ID: "a"}, {ID: "b"}, {ID: "c"}, {ID: "d"}}
 	r := New(nil)
-	want := fuse("问", docs)
+	want := topCandidates(fusionPool(docs))
 	for _, ranker := range []Reranker{nil, rankFunc(func(context.Context, string, []string) ([]int, error) {
 		return nil, context.DeadlineExceeded
 	})} {

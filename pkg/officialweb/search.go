@@ -43,13 +43,18 @@ type page struct{ title, link, phrase string }
 
 var ErrNoPage = errors.New("no matching official page")
 
-var pages = map[string]page{
-	"支付令申请费":   {"诉讼费用交纳办法", "https://www.samr.gov.cn/zw/zfxxgk/fdzdgknr/bgt/art/2023/art_b7b56c4657c64656894e66c7e1a993dc.html", "依法申请支付令"},
-	"劳动争议诉讼费":  {"诉讼费用交纳办法", "https://www.samr.gov.cn/zw/zfxxgk/fdzdgknr/bgt/art/2023/art_b7b56c4657c64656894e66c7e1a993dc.html", "劳动争议案件每件"},
-	"一审普通程序审限": {"民事诉讼法", "https://fgk.chinatax.gov.cn/zcfgk/c100009/c5220330/content.html", "适用普通程序审理的案件"},
-	"一审简易程序审限": {"民事诉讼法", "https://fgk.chinatax.gov.cn/zcfgk/c100009/c5220330/content.html", "适用简易程序审理案件"},
-	"劳动监察受理条件": {"劳动保障监察条例", "https://www.samr.gov.cn/zw/zfxxgk/fdzdgknr/bgt/art/2023/art_88c06f0e9d2e4653b74ebd1409854ecd.html", "已经按照劳动争议处理程序"},
-	"劳动争议支付令":  {"劳动争议司法解释（一）", "https://www.court.gov.cn/zixun/xiangqing/282121.html", "申请支付令被人民法院裁定终结"},
+// Exact catalogue keys are selected by tool arguments, never inferred
+// from user messages. Anchors locate excerpts inside the published page.
+type catalogueKey struct{ topic, region string }
+
+var pages = map[catalogueKey]page{
+	{"劳动监察投诉电话", "西安"}: {"西安市各级劳动保障维权机构投诉举报地址、联系电话", "https://xahrss.xa.gov.cn/wsfw/ldgx/bgxz/1866672113418063874.html", "劳动保障维权机构"},
+	{"支付令申请费", "全国"}:   {"诉讼费用交纳办法", "https://www.samr.gov.cn/zw/zfxxgk/fdzdgknr/bgt/art/2023/art_b7b56c4657c64656894e66c7e1a993dc.html", "依法申请支付令"},
+	{"劳动争议诉讼费", "全国"}:  {"诉讼费用交纳办法", "https://www.samr.gov.cn/zw/zfxxgk/fdzdgknr/bgt/art/2023/art_b7b56c4657c64656894e66c7e1a993dc.html", "劳动争议案件每件"},
+	{"一审普通程序审限", "全国"}: {"民事诉讼法", "https://fgk.chinatax.gov.cn/zcfgk/c100009/c5220330/content.html", "适用普通程序审理的案件"},
+	{"一审简易程序审限", "全国"}: {"民事诉讼法", "https://fgk.chinatax.gov.cn/zcfgk/c100009/c5220330/content.html", "适用简易程序审理案件"},
+	{"劳动监察受理条件", "全国"}: {"劳动保障监察条例", "https://www.samr.gov.cn/zw/zfxxgk/fdzdgknr/bgt/art/2023/art_88c06f0e9d2e4653b74ebd1409854ecd.html", "已经按照劳动争议处理程序"},
+	{"劳动争议支付令", "全国"}:  {"劳动争议司法解释（一）", "https://www.court.gov.cn/zixun/xiangqing/282121.html", "申请支付令被人民法院裁定终结"},
 }
 var Topics = []string{"支付令申请费", "劳动争议诉讼费", "一审普通程序审限", "一审简易程序审限", "劳动监察受理条件", "劳动争议支付令",
 	"劳动监察投诉电话", "劳动仲裁办事指南", "法律援助申请", "法院立案材料", "最低工资标准", "工伤认定材料", "婚姻登记", "不动产登记"}
@@ -62,11 +67,7 @@ func (c *Client) Search(ctx context.Context, topic, region string) ([]Reference,
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	p, known := pages[topic]
-	if topic == "劳动监察投诉电话" && region == "西安" {
-		p = page{"西安市各级劳动保障维权机构投诉举报地址、联系电话", "https://xahrss.xa.gov.cn/wsfw/ldgx/bgxz/1866672113418063874.html", "劳动保障维权机构"}
-		known = true
-	}
+	p, known := pages[catalogueKey{topic, region}]
 	now := time.Now().UTC().Format(time.RFC3339)
 	if known {
 		data, err := c.fetch(ctx, p.link, false)

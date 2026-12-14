@@ -25,15 +25,13 @@ const (
 	maxMathFacts     = 16
 	maxIssueIDRunes  = 64
 	maxCalculations  = 4
-	factMessageLabel = "本轮可计算的用户陈述事实："
+	factMessageLabel = "本轮数字候选，需核对语义、单位和确定性："
 )
 
 var (
 	civilDatePattern = regexp.MustCompile(`[0-9]{4}(?:-[0-9]{2}-[0-9]{2}|年[0-9]{1,2}月[0-9]{1,2}日)`)
 	yuanPattern      = regexp.MustCompile(`[+\-＋－−]?[0-9]+(?:\.[0-9]{1,2})?[ \t]*元`)
-	amountRangeEnd   = regexp.MustCompile(`[0-9]\s*(?:至|到|或|或者)$`)
 	amountSign       = strings.NewReplacer("＋", "+", "－", "-", "−", "-")
-	foreignCurrency  = regexp.MustCompile(`(?i)美元|美金|港元|港币|港幣|台币|臺幣|新台币|新臺幣|日元|日圆|日幣|欧元|英镑|韩元|卢布|加元|澳元|新加坡元|新币|瑞士法郎|\b(?:USD|HKD|TWD|JPY|EUR|GBP|KRW|RUB|CAD|AUD|SGD|CHF)\b|[$€£₽₩]`)
 )
 
 type calculationFact struct {
@@ -61,7 +59,7 @@ func currentCalculationFacts(message string) []calculationFact {
 	facts := []calculationFact{}
 	for _, position := range civilDatePattern.FindAllStringIndex(message, -1) {
 		start, end := position[0], position[1]
-		if ambiguousFact(message, start, end) {
+		if invalidNumberBoundary(message, start, end) {
 			continue
 		}
 		text := message[start:end]
@@ -77,23 +75,19 @@ func currentCalculationFacts(message string) []calculationFact {
 			})
 		}
 	}
-	// A foreign currency named alongside bare 元 makes the other amounts ambiguous.
-	var positions [][]int
-	if !foreignCurrency.MatchString(message) {
-		positions = yuanPattern.FindAllStringIndex(message, -1)
-	}
+	positions := yuanPattern.FindAllStringIndex(message, -1)
 	for i, position := range positions {
 		start, end := position[0], position[1]
 		rangeStart := i+1 < len(positions) && joinsAmounts(message, position, positions[i+1])
 		rangeEnd := i > 0 && joinsAmounts(message, positions[i-1], position)
-		if rangeStart || rangeEnd || ambiguousFact(message, start, end) || amountRangeEnd.MatchString(message[:start]) {
+		if rangeStart || rangeEnd || invalidNumberBoundary(message, start, end) {
 			continue
 		}
 		text := message[start:end]
 		cents, err := yuanToCents(text)
 		if err == nil {
 			facts = append(facts, calculationFact{
-				Type: "amount", Value: centsToYuan(cents), Unit: "CNY",
+				Type: "amount", Value: centsToYuan(cents), Unit: "元",
 				Text: text, StartByte: start, EndByte: end, minor: cents,
 			})
 		}
@@ -111,7 +105,7 @@ func currentCalculationFacts(message string) []calculationFact {
 	return facts
 }
 
-func ambiguousFact(message string, start, end int) bool {
+func invalidNumberBoundary(message string, start, end int) bool {
 	left, right := message[:start], message[end:]
 	previous, _ := utf8.DecodeLastRuneInString(strings.TrimRightFunc(left, unicode.IsSpace))
 	next, _ := utf8.DecodeRuneInString(right)
@@ -128,24 +122,13 @@ func ambiguousFact(message string, start, end int) bool {
 			return true
 		}
 	}
-	left, right = strings.TrimSpace(left), strings.TrimSpace(right)
-	return hasAffix(left, strings.HasSuffix, "约", "大概", "大约", "可能", "可能是", "并非", "不是", "不到", "超过") ||
-		hasAffix(right, strings.HasPrefix, "左右", "上下", "以上", "以下", "以内", "以外", "多", "出头", "余")
-}
-
-func hasAffix(text string, match func(string, string) bool, affixes ...string) bool {
-	for _, affix := range affixes {
-		if match(text, affix) {
-			return true
-		}
-	}
 	return false
 }
 
 func joinsAmounts(message string, first, second []int) bool {
 	between := strings.TrimSpace(message[first[1]:second[0]])
 	switch between {
-	case "至", "到", "或", "或者", "~", "～", "—", "–", "-":
+	case "~", "～", "—", "–", "-":
 		return true
 	case "":
 		sign, _ := utf8.DecodeRuneInString(message[second[0]:second[1]])
@@ -176,9 +159,10 @@ func centsToYuan(cents int64) string {
 
 func (s *runState) calculate(_ context.Context, args json.RawMessage) (json.RawMessage, error) {
 	var input struct {
-		IssueID   string   `json:"issue_id"`
-		Operation string   `json:"operation"`
-		FactIDs   []string `json:"fact_ids"`
+		IssueID      string   `json:"issue_id"`
+		ConfirmedCNY bool     `json:"confirmed_cny"`
+		Operation    string   `json:"operation"`
+		FactIDs      []string `json:"fact_ids"`
 	}
 	invalid := agent.Rejection{Code: status.InvalidArguments}
 	if err := json.Unmarshal(args, &input); err != nil {
@@ -216,9 +200,12 @@ func (s *runState) calculate(_ context.Context, args json.RawMessage) (json.RawM
 		result.Unit = "自然日"
 		result.Method = "Asia/Shanghai 民用日期，计入起始日，结束日不计入"
 	case sumAmounts:
+		if !input.ConfirmedCNY {
+			return nil, invalid
+		}
 		var sum, next big.Int
 		for _, fact := range result.Inputs {
-			if fact.Type != "amount" || fact.Unit != "CNY" {
+			if fact.Type != "amount" || fact.Unit != "元" {
 				return nil, invalid
 			}
 			sum.Add(&sum, next.SetInt64(fact.minor))

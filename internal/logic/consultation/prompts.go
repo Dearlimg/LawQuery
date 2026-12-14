@@ -18,9 +18,6 @@ var (
 	//go:embed prompts/repairPrompt.md
 	repairPrompt string
 
-	//go:embed prompts/singleRepairHint.md
-	singleRepairHint string
-
 	//go:embed prompts/tools/submit.md
 	submitDescription string
 
@@ -38,9 +35,6 @@ var (
 
 	//go:embed prompts/tools/review.md
 	reviewDescription string
-
-	//go:embed prompts/tools/singleRepair.md
-	singleRepairDescription string
 
 	systemPrompt = rolePrompt + retrievalPrompt + answerPrompt
 )
