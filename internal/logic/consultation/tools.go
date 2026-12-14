@@ -28,7 +28,8 @@ const (
 )
 
 type runState struct {
-	audit *validationAudit
+	audit    *validationAudit
+	feedback *answerFeedback
 
 	warn         func()
 	partial      []Issue
@@ -61,10 +62,7 @@ func newRunState(source Corpus, snapshot corpus.Snapshot, emit ...*Emitter) *run
 	}
 }
 
-func (s *runState) tools() []agent.Tool { return s.toolsWithCapacity(maxIssues) }
-
-func (s *runState) toolsWithCapacity(capacity int) []agent.Tool {
-
+func (s *runState) tools() []agent.Tool {
 	tools := []agent.Tool{
 		{
 			Definition: agent.Definition{
@@ -118,12 +116,25 @@ func (s *runState) toolsWithCapacity(capacity int) []agent.Tool {
 							"issue_id":{"type":"string","minLength":1,"maxLength":%d},
 							"calculation_ids":{"type":"array","maxItems":%d,"uniqueItems":true,"items":{"type":"string"}}}
 					}}}
-				}`, capacity, status.Answered, status.NeedsClarification, status.NeedsReview,
+				}`, maxIssues, status.Answered, status.NeedsClarification, status.NeedsReview,
 					status.OutOfScope, status.InsufficientEvidence, maxIssueRunes, maxCitations,
 					maxIssueIDRunes, maxCalculations)),
 			},
 			Run: s.submit, Terminal: true,
 		},
+	}
+	if s.feedback != nil {
+		submit := &tools[len(tools)-1]
+		submit.Check = s.feedback.submit
+		preview := *submit
+		preview.Terminal = false
+		preview.Definition.Name = "review_answer"
+		preview.Definition.Description = "可选预审完整候选答复，返回分项反馈，不发布。单独调用。通过后仍须 submit_answer。"
+		preview.Check = s.feedback.preview
+		preview.Run = func(_ context.Context, raw json.RawMessage) (json.RawMessage, error) {
+			return s.prepareAnswer(raw, false)
+		}
+		tools = append(tools, preview)
 	}
 	if s.warn != nil {
 		tools = append(tools, agent.Tool{
@@ -322,6 +333,10 @@ func (s *runState) correction(problem string) agent.Rejection {
 }
 
 func (s *runState) submit(_ context.Context, args json.RawMessage) (json.RawMessage, error) {
+	return s.prepareAnswer(args, true)
+}
+
+func (s *runState) prepareAnswer(args json.RawMessage, final bool) (json.RawMessage, error) {
 	var input struct {
 		Note   string `json:"note"`
 		Issues []struct {
@@ -334,20 +349,38 @@ func (s *runState) submit(_ context.Context, args json.RawMessage) (json.RawMess
 	if err := json.Unmarshal(args, &input); err != nil || len(input.Issues) == 0 || len(input.Issues) > maxIssues {
 		return nil, agent.Rejection{Code: status.InvalidArguments}
 	}
-	s.partial = []Issue{}
+	if s.feedback == nil {
+		s.partial = []Issue{}
+	}
 
 	var problem string
 	answer := submittedAnswer{Note: shortReport(input.Note), Issues: make([]Issue, 0, len(input.Issues))}
-	issueIDs := make(map[string]bool)
-
+	ids := make([]string, len(input.Issues))
+	seen := map[string]bool{}
+	for i, part := range input.Issues {
+		id := part.IssueID
+		if id == "" {
+			id = "p" + strconv.Itoa(i+1)
+		}
+		if seen[id] {
+			return nil, agent.Rejection{Code: status.InvalidArguments, Hint: "issue_id 必须各不相同。"}
+		}
+		ids[i] = id
+		seen[id] = true
+	}
+	if s.feedback != nil {
+		omitted := []string{}
+		for _, id := range s.feedback.required {
+			if !seen[id] {
+				omitted = append(omitted, id)
+			}
+		}
+		if len(omitted) > 0 {
+			return nil, agent.Rejection{Code: status.InvalidArguments, Hint: "缺少事项 " + strings.Join(omitted, "、") + "。请保留原编号，提交含通过项和明确缺口的完整答复。"}
+		}
+	}
 	for index, submitted := range input.Issues {
 		item := submitted.Issue
-		if submitted.IssueID != "" {
-			if issueIDs[submitted.IssueID] {
-				return nil, agent.Rejection{Code: status.InvalidArguments}
-			}
-			issueIDs[submitted.IssueID] = true
-		}
 		if item.Status != status.Answered {
 			item.CitationIDs = []string{}
 		}
@@ -361,7 +394,7 @@ func (s *runState) submit(_ context.Context, args json.RawMessage) (json.RawMess
 				s.audit.record(index, "citation_invalid", 0)
 				problem = reason
 				answer.Issues = append(answer.Issues, Issue{
-					Topic: item.Topic, Status: status.InsufficientEvidence, CitationIDs: []string{},
+					notice: true, Topic: item.Topic, Status: status.InsufficientEvidence, CitationIDs: []string{},
 					Text: "这一部分的引用未通过核对，暂时无法确认。",
 				})
 				continue
@@ -369,17 +402,19 @@ func (s *runState) submit(_ context.Context, args json.RawMessage) (json.RawMess
 			if !validText(item.Text, maxIssueRunes) {
 				return nil, agent.Rejection{Code: status.InvalidArguments}
 			}
-		case status.NeedsClarification:
+		case status.NeedsClarification, status.OutOfScope:
 			if !validText(item.Text, maxIssueRunes) {
 				return nil, agent.Rejection{Code: status.InvalidArguments}
 			}
-		case status.NeedsReview:
-			item.Text = "当前资料不足以核对适用条件或版本，需要进一步核实。"
-		case status.InsufficientEvidence:
-			item.Text = s.missing(submitted.Gap)
-		case status.OutOfScope:
-			if !validText(item.Text, maxIssueRunes) {
-				item.Text = "当前服务仅提供中国大陆法律信息。"
+		case status.NeedsReview, status.InsufficientEvidence:
+			if item.Text == "" || s.feedback == nil {
+				item.notice = true
+				item.Text = missing(submitted.Gap)
+				if item.Status == status.NeedsReview {
+					item.Text = uncheckedNotice
+				}
+			} else if !validText(item.Text, maxIssueRunes) {
+				return nil, agent.Rejection{Code: status.InvalidArguments}
 			}
 		default:
 			return nil, agent.Rejection{Code: status.InvalidArguments}
@@ -393,16 +428,24 @@ func (s *runState) submit(_ context.Context, args json.RawMessage) (json.RawMess
 		}
 		answer.Issues = append(answer.Issues, item)
 	}
+	if s.feedback != nil {
+		s.feedback.required = ids
+	}
 	if problem != "" {
-		// Retry the entire submission first. Only independently validated issues
-		// can survive a failed correction, never text from the invalid issue.
-		s.cleanAnswer(&answer)
-		if slices.ContainsFunc(answer.Issues, reviewable) {
+		if s.feedback != nil {
+			problem += "请按原编号完整提交：" + strings.Join(ids, "、") + "。"
+		}
+		if final && slices.ContainsFunc(answer.Issues, reviewable) {
 			s.partial = answer.Issues
 		}
 		return nil, s.correction(problem)
 	}
-	s.cleanAnswer(&answer)
+	if s.feedback != nil {
+		s.feedback.pending = answer.Issues
+	}
+	if final {
+		s.partial = nil
+	}
 	return json.Marshal(answer)
 }
 

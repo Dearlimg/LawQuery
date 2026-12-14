@@ -7,7 +7,7 @@ var gapLabels = map[string]string{
 	"location": "当地受理机构、地址或电话", "procedure": "程序适用条件", "law": "本争点适用的具体规定",
 }
 
-func (s *runState) missing(key string) string {
+func missing(key string) string {
 	label := gapLabels[key]
 	if label == "" || key == "law" {
 		return mixedNotice

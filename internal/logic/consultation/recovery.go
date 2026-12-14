@@ -1,11 +1,11 @@
 package consultation
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"slices"
 
-	"LawQuery/internal/dao/corpus"
 	"LawQuery/internal/logic/agent"
 	"LawQuery/internal/status"
 )
@@ -14,129 +14,135 @@ func budgetStop(reason status.Code) bool {
 	return reason == status.ModelBudget || reason == status.TokenBudget || reason == status.ToolBudget
 }
 
-func canRecover(reason status.Code, issues []Issue) bool {
-	if !budgetStop(reason) && reason != status.TerminalRejected && reason != status.InvalidModelOutput {
-		return false
-	}
-	return !slices.ContainsFunc(issues, func(i Issue) bool {
-		return i.Status != status.InsufficientEvidence && i.Status != status.NeedsReview
-	})
+// A verifier belongs to a single turn. It never composes a revision. Only
+// submit_answer can publish a complete draft, in the order supplied by the model.
+type answerFeedback struct {
+	service  *Service
+	state    *runState
+	matter   matterState
+	required []string
+	pending  []Issue
+	approved json.RawMessage
+	fallback []Issue
+	denied   map[string]judgment
 }
 
-// Resume with structured feedback and the same evidence ledger. Reserve
-// a separate model call for review; rejected drafts never reach that reviewer.
-func (s *Service) recoverAnswer(ctx context.Context, state *runState, m matterState, used agent.Result, runID string, reviewed []reviewClaim, findings judgments, capacity int) ([]Issue, int) {
-	if capacity <= 0 || (len(state.read) == 0 && len(reviewed) == 0) || ctx.Err() != nil {
-		return nil, 0
+func (f *answerFeedback) reserve() agent.Reserve {
+	if len(f.approved) > 0 {
+		return agent.Reserve{}
 	}
-	state.audit.setPhase("repair")
-	proposal := submittedAnswer{}
-
-	limits := s.limits
-	if limits.ModelCalls-used.ModelCalls < 2 || limits.ToolCalls-used.ToolCalls < 2 {
-		return nil, 0
-	}
-	limits.ModelCalls -= used.ModelCalls + 1
-	limits.ToolCalls -= used.ToolCalls + 1
-	limits.Tokens -= used.Tokens + reviewReserve
-	if limits.Tokens <= 0 {
-		return nil, 0
-	}
-	data := state.reviewData(m, nil)
-	for _, claim := range reviewed {
-		idx := slices.IndexFunc(findings.Checks, func(j judgment) bool { return j.Index == claim.Index })
-		if idx >= 0 {
-			j := findings.Checks[idx]
-			if j.Verdict == "rule" || j.Verdict == "applied" || j.Verdict == "question" {
-				data.Retained = append(data.Retained, claim.Text)
-				continue
-			}
-			data.Findings = append(data.Findings, j)
-		}
-		data.Claims = append(data.Claims, claim)
-	}
-	for _, id := range state.order {
-		d := state.byID[id]
-		if state.read[id] && d.DocumentType == corpus.DocumentStatute {
-			data.Statutes[id] = modelEvidence(d)
-		}
-	}
-	if len(data.Statutes) == 0 && len(data.Claims) == 0 {
-		return nil, 0
-	}
-	if state.audit != nil {
-		data.Feedback = state.audit.failures
-	}
-	raw, _ := json.Marshal(data)
-	turn := agent.Turn{System: []agent.Message{{Role: agent.RoleSystem, Content: systemPrompt + "\n" + repairPrompt}}, Question: agent.Message{Role: agent.RoleUser, Content: string(raw)}}
-	tools := state.toolsWithCapacity(capacity)
-	// Present the revision action first, with further evidence gathering optional.
-	for i, t := range tools {
-		if t.Definition.Name == submitAnswer {
-			tools[0], tools[i] = tools[i], tools[0]
-			break
-		}
-	}
-	runner, err := agent.New(s.model, tools, limits)
-	if err != nil {
-		return nil, 0
-	}
-	state.partial = nil // Never reuse an earlier draft if the repair fails.
-	retry := runner.RunTurn(ctx, turn, s.observe(runID, "repair"), nil)
-	spent := retry.Tokens
-	used.Tokens += spent
-	used.ModelCalls += retry.ModelCalls
-	used.ToolCalls += retry.ToolCalls
-	switch {
-	case retry.StopReason == status.Completed:
-		if json.Unmarshal(retry.Answer, &proposal) != nil {
-			return nil, spent
-		}
-	case retry.StopReason == status.TerminalRejected || budgetStop(retry.StopReason):
-		proposal.Issues = state.partial
-	default:
-		return nil, spent
-	}
-	proposal.Issues = slices.DeleteFunc(proposal.Issues, func(i Issue) bool {
-		// A rejected claim cannot get another vote unchanged.
-		return !reviewable(i) || (i.Status == status.Answered && state.citationProblem(i) != "") ||
-			slices.ContainsFunc(reviewed, func(c reviewClaim) bool { return c.Text == i.Text })
-	})
-	if len(proposal.Issues) == 0 {
-		return nil, spent
-	}
-	data = state.reviewData(m, proposal.Issues)
-	state.audit.setPhase("repair_review")
-	checked, audit := s.review(ctx, data, used, s.observe(runID, "repair_review"))
-	spent += audit.Tokens
-	if audit.StopReason != status.Completed {
-		return nil, spent
-	}
-	data.apply(proposal.Issues, checked)
-	return slices.DeleteFunc(proposal.Issues, func(i Issue) bool { return !reviewable(i) }), spent
+	return agent.Reserve{ModelCalls: 1, ToolCalls: 1, Tokens: min(reviewReserve, f.service.limits.Tokens/4)}
 }
 
-// Commit only independently verified additions. Reserve all original
-// accepted answers, clarification questions and explicit evidence gaps.
-func mergeRevisions(original []Issue, rejected []reviewClaim, additions []Issue) []Issue {
-	failed := map[int]bool{}
+type issueFinding struct {
+	Index   int    `json:"index"`
+	ID      string `json:"issue_id"`
+	Verdict string `json:"verdict"`
+	Reason  string `json:"reason,omitempty"`
+}
+
+type verification struct {
+	Accepted    bool           `json:"accepted"`
+	Findings    []issueFinding `json:"findings"`
+	Instruction string         `json:"instruction,omitempty"`
+}
+
+func (f *answerFeedback) preview(ctx context.Context, raw json.RawMessage, used agent.Result) agent.ToolCheck {
+	return f.check(ctx, raw, used, false)
+}
+
+func (f *answerFeedback) submit(ctx context.Context, raw json.RawMessage, used agent.Result) agent.ToolCheck {
+	return f.check(ctx, raw, used, true)
+}
+
+func (f *answerFeedback) check(ctx context.Context, raw json.RawMessage, used agent.Result, final bool) agent.ToolCheck {
+	issues := f.pending
+	f.pending = nil
+	if len(issues) == 0 || len(issues) != len(f.required) {
+		return agent.ToolCheck{Stop: status.InvalidModelOutput}
+	}
+	if final && bytes.Equal(f.approved, raw) {
+		return agent.ToolCheck{}
+	}
+	f.approved = nil
+	data := f.state.reviewData(f.matter, issues)
+	checked, usage := f.verify(ctx, data, used)
+	result := agent.ToolCheck{Usage: usage}
+	if stop := usage.StopReason; stop != status.Completed && stop != status.InvalidModelOutput {
+		result.Stop = stop
+		return result
+	}
+	// Keep a safe snapshot for interrupted submissions only. The main agent
+	// sees verdicts for the original text in its own tool history.
+	safe := slices.Clone(issues)
+	rejected := data.apply(safe, checked)
+	report := verification{Accepted: len(rejected) == 0, Findings: []issueFinding{}}
+	if report.Accepted {
+		if final {
+			return result
+		}
+		f.approved = slices.Clone(raw)
+	} else {
+		if final && usage.StopReason == status.Completed {
+			f.fallback = safe
+		}
+		report.Instruction = "请自行补查、修订或说明缺口。按原 issue_id 重新提交整份答复，保留已核实内容，勿提交局部补丁。"
+	}
+	for index, id := range f.required {
+		report.Findings = append(report.Findings, issueFinding{Index: index, ID: id, Verdict: "accepted"})
+	}
 	for _, claim := range rejected {
-		failed[claim.Index] = true
+		report.Findings[claim.Index].Verdict = "unverified"
 	}
-	kept := make([]Issue, 0, maxIssues)
-	insert := -1
-	for i, item := range original {
-		if failed[i] {
-			if insert < 0 {
-				insert = len(kept)
-			}
+	for _, j := range checked.Checks {
+		item := &report.Findings[j.Index]
+		if item.Verdict == "unverified" {
+			item.Verdict = j.Verdict
+			item.Reason = shortReport(j.Reason)
+		}
+	}
+	result.Feedback, _ = json.Marshal(report)
+	return result
+}
+
+// An unchanged, explicitly denied claim must not get a new vote by changing
+// its position or its routing label. A different source set permits review.
+func (c reviewClaim) key() string {
+	ids := slices.Clone(c.IDs)
+	slices.Sort(ids)
+	key, _ := json.Marshal(append(ids, c.Text))
+	return string(key)
+}
+
+func (f *answerFeedback) verify(ctx context.Context, data reviewInput, used agent.Result) (judgments, agent.Result) {
+	cached := []judgment{}
+	pending := make([]reviewClaim, 0, len(data.Claims))
+	byIndex := make(map[int]reviewClaim, len(data.Claims))
+	for _, claim := range data.Claims {
+		if prior, ok := f.denied[claim.key()]; ok {
+			prior.Index = claim.Index
+			cached = append(cached, prior)
 			continue
 		}
-		kept = append(kept, item)
+		pending = append(pending, claim)
+		byIndex[claim.Index] = claim
 	}
-	if insert < 0 {
-		insert = 0
+	if len(pending) == 0 {
+		return judgments{Checks: cached}, agent.Result{StopReason: status.Completed}
 	}
-	additions = additions[:min(len(additions), maxIssues-len(kept))]
-	return slices.Insert(kept, insert, additions...)
+	if emit := f.state.emit; emit != nil && emit.Enabled() {
+		emit.Status("checking", "正在核对答复与依据", StateRunning)
+	}
+	f.state.audit.setPhase("review")
+	defer f.state.audit.setPhase("draft")
+	data.Claims = pending
+	checked, usage := f.service.review(ctx, data, used, f.service.observe(f.state.audit.runID, "review"))
+	for _, j := range checked.Checks {
+		claim := byIndex[j.Index]
+		if !data.supported(claim, j) {
+			f.denied[claim.key()] = j
+		}
+	}
+	checked.Checks = append(checked.Checks, cached...)
+	return checked, usage
 }

@@ -31,10 +31,10 @@ func TestMixedContractWithClarification(t *testing.T) {
 			return invoke("v", "review_issues", `{"checks":[{"index":0,"verdict":"mixed","quotes":[],"facts":[]},{"index":1,"verdict":"question","quotes":[],"facts":[]}]}`), nil
 		case 5:
 			return invoke("fix", submitAnswer, `{"issues":[
- {"status":"answered","text":"如果一方不履行合同义务，应承担违约责任。","citation_ids":["a"]}]}`), nil
+ {"status":"answered","text":"如果一方不履行合同义务，应承担违约责任。","citation_ids":["a"]},{"status":"needs_clarification","text":"签的是什么合同？","citation_ids":[]}]}`), nil
 		case 6:
 			return invoke("v2", "review_issues", `{"checks":[
- {"index":0,"verdict":"rule","quotes":[{"id":"a","quote":"应当承担违约责任"}],"facts":[]}]}`), nil
+ {"index":0,"verdict":"rule","quotes":[{"id":"a","quote":"应当承担违约责任"}],"facts":[]},{"index":1,"verdict":"question","quotes":[],"facts":[]}]}`), nil
 		}
 		if calls == 7 {
 			var contextText string
@@ -48,6 +48,9 @@ func TestMixedContractWithClarification(t *testing.T) {
 				t.Fatal("lost latest question")
 			}
 			return invoke("memory", submitAnswer, `{"issues":[{"status":"out_of_scope","text":"你问过对方签了合同却未履约，我该怎么办？","citation_ids":[]}]}`), nil
+		}
+		if calls == 8 {
+			return invoke("memory-check", "review_issues", `{"checks":[{"index":0,"verdict":"question","quotes":[],"facts":[]}]}`), nil
 		}
 		t.Fatal("unexpected model call")
 		return agent.Response{}, nil
@@ -63,7 +66,7 @@ func TestMixedContractWithClarification(t *testing.T) {
 	summary, _ := svc.Run(ctx, Input{Message: "你知道有关我的那些信息"}, history)
 	text := summary.Issues[0].Text
 	if !strings.Contains(text, question) || includes(text, "违约责任", "demo@") ||
-		len(summary.Citations) != 0 || calls != 7 || source.searches != 1 {
+		len(summary.Citations) != 0 || calls != 8 || source.searches != 1 {
 		t.Fatal(summary)
 	}
 }

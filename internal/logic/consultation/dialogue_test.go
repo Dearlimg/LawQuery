@@ -50,9 +50,13 @@ func TestRecoverIndependentSteps(t *testing.T) {
 		case 4:
 			return invoke("v", "review_issues", `{"checks":[{"index":0,"verdict":"rule","quotes":[{"id":"a","quote":"可以申请仲裁"}],"facts":[]},{"index":1,"verdict":"mixed","quotes":[],"facts":[]},{"index":2,"verdict":"mixed","quotes":[],"facts":[]}]}`), nil
 		case 5:
-			return invoke("fix", submitAnswer, `{"issues":[{"status":"answered","text":"应当提交申请书。","citation_ids":["a"]},{"status":"answered","text":"由劳动合同履行地管辖。","citation_ids":["b"]}]}`), nil
+			return invoke("fix", submitAnswer, `{"issues":[
+ {"status":"answered","text":"可以申请仲裁。","citation_ids":["a"]},
+ {"status":"answered","text":"应当提交申请书。","citation_ids":["a"]},
+ {"status":"answered","text":"由劳动合同履行地管辖。","citation_ids":["b"]},
+ {"status":"insufficient_evidence","gap":"location","text":"","citation_ids":[]}]}`), nil
 		case 6:
-			return invoke("v2", "review_issues", `{"checks":[{"index":0,"verdict":"rule","quotes":[{"id":"a","quote":"提交申请书"}],"facts":[]},{"index":1,"verdict":"rule","quotes":[{"id":"b","quote":"履行地管辖"}],"facts":[]}]}`), nil
+			return invoke("v2", "review_issues", `{"checks":[{"index":0,"verdict":"rule","quotes":[{"id":"a","quote":"可以申请仲裁"}],"facts":[]},{"index":1,"verdict":"rule","quotes":[{"id":"a","quote":"提交申请书"}],"facts":[]},{"index":2,"verdict":"rule","quotes":[{"id":"b","quote":"履行地管辖"}],"facts":[]}]}`), nil
 		}
 		t.Fatal(calls)
 		return agent.Response{}, nil
@@ -103,7 +107,7 @@ func TestRepairMaySearchAfterClarification(t *testing.T) {
 		case 2:
 			return invoke("r", "review_issues", `{"checks":[{"index":0,"verdict":"mixed","reason":"未核对是否必须诉讼","quotes":[],"facts":[]}]}`), nil
 		case 3:
-			if !strings.Contains(req.Messages[1].Content, "未核对是否必须诉讼") {
+			if !strings.Contains(req.Messages[len(req.Messages)-1].Content, "未核对是否必须诉讼") {
 				t.Fatal("no feedback")
 			}
 			return invoke("s", searchStatutes, `{"query":"调解"}`), nil
@@ -158,7 +162,7 @@ func TestRepairRetainsValidStepsWhenOtherCitationInvalid(t *testing.T) {
 	limits := agent.DefaultLimits()
 	limits.ModelCalls = 6
 	r, _ := New(model, source, limits, nil).WithApplicabilityReview().Run(t.Context(), Input{Message: "怎么调解"}, nil)
-	if calls != 6 || len(r.Issues) != 1 || r.Issues[0].Text != "可以申请调解。" {
+	if calls != 6 || len(r.Issues) != 2 || r.Issues[0].Text != "可以申请调解。" || r.Issues[1].Status != status.InsufficientEvidence || strings.Contains(r.Issues[1].Text, "必须先投诉") {
 		t.Fatal(calls, r.Issues)
 	}
 }

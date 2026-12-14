@@ -425,12 +425,12 @@ function issueBody(text) {
   return body;
 }
 
-function renderIssue(issue, topicLabel) {
+function renderIssue(issue) {
   const item = element('section', 'issue');
   item.dataset.status = issue.status || '';
   if (issue.status && !['answered', 'source_lookup', 'needs_clarification'].includes(issue.status)) {
     const label = issueLabels.get(issue.status) || '处理结果';
-    item.append(element('h3', 'issue-title', topicLabel ? topicLabel + ' · ' + label : label));
+    item.append(element('h3', 'issue-title', label));
   }
   if (issue.text) item.append(issueBody(issue.text));
   return item;
@@ -487,21 +487,15 @@ function renderResult(turn, result, research) {
   for (const citation of result.citations || []) {
     if (citation.id && !cards.has(citation.id)) cards.set(citation.id, citationCard(citation, cards.size + 1, numbered));
   }
-  const topicLabels = new Map([['injury', '人身伤害'], ['labor', '劳动争议'], ['rental', '租赁'], ['contract', '合同'], ['family','婚姻家庭'], ['inheritance','继承'], ['property','物权'], ['personality','人格权'], ['civil_general','民法总则'], ['tort','侵权责任']]);
-  const mixed = new Set(issues.map(i => i.topic).filter(Boolean)).size > 1;
-  const answers = issues.filter(i => i.status === 'answered' && i.text);
-  const hasResponse = answers.length > 0 || issues.some(i => i.status === 'needs_clarification' && i.text);
-  const groups = new Map();
-  for (const issue of answers) {
-    const topic = issue.topic || '';
-    if (!groups.has(topic)) groups.set(topic, []);
-    groups.get(topic).push(issue);
-  }
+  // Live completion and replay share the Agent's paragraph and citation order.
   const cited = new Set();
-  for (const [topic, entries] of groups) {
-    if (mixed && topicLabels.has(topic)) body.append(element('h3', '', topicLabels.get(topic)));
-    for (const issue of entries) {
-      const paragraph = issueBody(issue.text.trim());
+  for (const issue of issues) {
+    if (!issue.text || !['answered', 'needs_clarification', 'out_of_scope', 'insufficient_evidence', 'needs_review'].includes(issue.status)) {
+      body.append(renderIssue(issue));
+      continue;
+    }
+    const paragraph = issueBody(issue.text);
+    if (issue.status === 'answered') {
       const end = paragraph.querySelectorAll('p, li, h4');
       const tail = end[end.length - 1];
       for (const id of new Set(issue.citation_ids || [])) {
@@ -510,15 +504,8 @@ function renderResult(turn, result, research) {
         tail.append(citationMarker(ref, result.verified_on));
         cited.add(id);
       }
-      body.append(paragraph);
     }
-  }
-  for (const issue of issues) {
-    if (issue.status === 'answered') continue;
-    if (['insufficient_evidence', 'needs_review'].includes(issue.status)) {
-      if (!hasResponse && issue.text) body.append(issueBody(issue.text));
-    } else if (['needs_clarification', 'out_of_scope'].includes(issue.status) && issue.text) body.append(issueBody(issue.text));
-    else body.append(renderIssue(issue, mixed && topicLabels.get(issue.topic)));
+    body.append(paragraph);
   }
   if (!body.childElementCount) {
     body.append(element('p', 'response-text', issueLabels.get(result.status) || '本次请求未返回可显示的结果。'));

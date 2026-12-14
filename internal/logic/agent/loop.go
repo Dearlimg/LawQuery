@@ -119,8 +119,9 @@ func legacyTurn(question Message, history [][]Message) Turn {
 	return turn
 }
 
-// RunTurn drives the same tool loop for streaming and non-streaming models.
-func (r *Runner) RunTurn(
+// RunTurn drives streaming and non-streaming models. The value receiver
+// keeps per-request budget reservations local to this run.
+func (r Runner) RunTurn(
 	ctx context.Context,
 	turn Turn,
 	observe func(Event),
@@ -142,13 +143,26 @@ func (r *Runner) RunTurn(
 	var results toolResults
 	var lastUsage int
 	var terminalAttempts int
-	for result.ModelCalls < r.limits.ModelCalls {
+	// Limits for model requests are local to this turn. Tool checks can draw
+	// from the full budget and report their usage before the next request.
+	full := r.limits
+	for {
+		if turn.Reserve != nil {
+			reserved := turn.Reserve()
+			r.limits.ModelCalls = full.ModelCalls - clampReserve(reserved.ModelCalls, full.ModelCalls)
+			r.limits.ToolCalls = full.ToolCalls - clampReserve(reserved.ToolCalls, full.ToolCalls)
+			r.limits.Tokens = full.Tokens - clampReserve(reserved.Tokens, full.Tokens)
+		}
+		if result.ModelCalls >= r.limits.ModelCalls {
+			result.StopReason = status.ModelBudget
+			return result
+		}
 		if ctx.Err() != nil {
 			result.StopReason = contextStop(ctx)
 			return result
 		}
 		remainingTools := r.limits.ToolCalls - result.ToolCalls
-		if remainingTools == 0 {
+		if remainingTools <= 0 {
 			result.StopReason = status.ToolBudget
 			return result
 		}
@@ -218,15 +232,23 @@ func (r *Runner) RunTurn(
 			if batchError != "" {
 				payload, code, terminal = toolError(batchError)
 			} else {
-				if r.tools[call.Function.Name].Terminal {
+				tool := r.tools[call.Function.Name]
+				if tool.Terminal && tool.Check == nil {
 					terminalAttempts++
 				}
 				payload, code, terminal = r.execute(ctx, call, &event)
+				if code == status.OK && tool.Check != nil {
+					check := tool.Check(ctx, payload, result)
+					payload, code, terminal = check.apply(&result, full, payload, terminal)
+				}
 			}
 			event.Code, event.Duration = code, time.Since(started)
 			observe(event)
 			if ctx.Err() != nil {
 				result.StopReason = contextStop(ctx)
+				return result
+			}
+			if result.StopReason != "" {
 				return result
 			}
 			if terminal {
@@ -243,9 +265,39 @@ func (r *Runner) RunTurn(
 			exchange = append(exchange, Message{Role: RoleTool, ToolCallID: call.ID, Content: string(payload)})
 		}
 	}
+}
 
-	result.StopReason = status.ModelBudget
-	return result
+func clampReserve(n, total int) int {
+	return max(0, min(n, total-1))
+}
+
+func (check ToolCheck) apply(result *Result, full Limits, payload json.RawMessage, terminal bool) (json.RawMessage, status.Code, bool) {
+	result.ModelCalls += check.Usage.ModelCalls
+	result.ToolCalls += check.Usage.ToolCalls
+	result.Tokens += min(check.Usage.Tokens, math.MaxInt-result.Tokens)
+	switch {
+	case result.Tokens > full.Tokens:
+		result.StopReason = status.TokenBudget
+	case result.ModelCalls > full.ModelCalls:
+		result.StopReason = status.ModelBudget
+	case result.ToolCalls > full.ToolCalls:
+		result.StopReason = status.ToolBudget
+	case check.Stop != "":
+		result.StopReason = check.Stop
+	}
+	if result.StopReason != "" {
+		return toolError(result.StopReason)
+	}
+	if len(check.Feedback) == 0 {
+		return payload, status.OK, terminal
+	}
+	if len(check.Feedback) > MaxToolPayload || !json.Valid(check.Feedback) {
+		return toolError(status.ToolFailed)
+	}
+	if terminal {
+		return check.Feedback, status.NeedsReview, false
+	}
+	return check.Feedback, status.OK, false
 }
 
 func (r *Runner) modelTurn(ctx context.Context, request Request, reservation int, result *Result, observe func(Event), onChunk func(Chunk)) (Response, status.Code) {
@@ -331,7 +383,7 @@ func (r *Runner) batchError(calls []Call) status.Code {
 		return ""
 	}
 	for _, call := range calls {
-		if r.tools[call.Function.Name].Terminal {
+		if tool := r.tools[call.Function.Name]; tool.Terminal || tool.Check != nil {
 			return status.TerminalMustBeAlone
 		}
 	}

@@ -28,9 +28,6 @@ type reviewClaim struct {
 }
 
 type reviewInput struct {
-	Retained []string   `json:"already_verified,omitempty"`
-	Findings []judgment `json:"findings,omitempty"`
-
 	audit    *validationAudit
 	Feedback []string             `json:"validation_failures,omitempty"`
 	Question string               `json:"question"`
@@ -73,9 +70,8 @@ func reviewTool() agent.Tool {
 	}
 }
 
-func reviewable(i Issue) bool {
-	return i.Status == status.Answered || i.Status == status.NeedsClarification
-}
+// All model-authored text, including non-legal replies and gaps, is reviewed.
+func reviewable(i Issue) bool { return !i.notice }
 
 func (s *runState) reviewData(m matterState, issues []Issue) reviewInput {
 	in := reviewInput{audit: s.audit, Question: s.question, Matter: m, Statutes: make(map[string]candidate)}
@@ -83,7 +79,7 @@ func (s *runState) reviewData(m matterState, issues []Issue) reviewInput {
 		if !reviewable(item) {
 			continue
 		}
-		claim := reviewClaim{Question: item.Status == status.NeedsClarification, Index: i, Text: item.Text, IDs: []string{}}
+		claim := reviewClaim{Question: item.Status != status.Answered, Index: i, Text: item.Text, IDs: []string{}}
 		for _, id := range item.CitationIDs {
 			doc := s.byID[id]
 			if s.read[id] && doc.DocumentType == corpus.DocumentStatute {
@@ -177,7 +173,7 @@ func (in reviewInput) reason(claim reviewClaim, j judgment) string {
 }
 
 func (in reviewInput) apply(issues []Issue, result judgments) []reviewClaim {
-	retry := []reviewClaim{}
+	rejected := []reviewClaim{}
 	checks := make(map[int]judgment)
 	for _, j := range result.Checks {
 		if _, duplicate := checks[j.Index]; duplicate {
@@ -193,14 +189,14 @@ func (in reviewInput) apply(issues []Issue, result judgments) []reviewClaim {
 		item := &issues[claim.Index]
 		item.CitationIDs = []string{}
 		item.Status = status.InsufficientEvidence
-		retry = append(retry, claim)
+		rejected = append(rejected, claim)
 		item.Text = unsupportedNotice
 		if j.Verdict == "" || j.Verdict == "rule" || j.Verdict == "applied" {
 			item.Status = status.NeedsReview
 			item.Text = uncheckedNotice
 		}
 	}
-	return retry
+	return rejected
 }
 
 // Allow room for the verdict, echoed IDs, verbatim quotes and factual anchors.

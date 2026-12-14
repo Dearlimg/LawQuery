@@ -20,6 +20,7 @@ type Corpus interface {
 }
 
 type Issue struct {
+	notice      bool        // Trusted fallback text, never set by model JSON.
 	Topic       string      `json:"topic,omitempty"`
 	Status      status.Code `json:"status"`
 	Text        string      `json:"text"`
@@ -221,14 +222,10 @@ func (s *Service) run(ctx context.Context, input Input, history []Turn, progress
 	state.question = question
 
 	state.web = s.web
-	draftLimits := s.limits
 	if s.reviewEnabled {
-		draftLimits.ModelCalls = max(1, draftLimits.ModelCalls-1)
-		draftLimits.ToolCalls = max(1, draftLimits.ToolCalls-1)
-		// Leave room for the isolated prompt, the claims and complete statutes.
-		draftLimits.Tokens -= min(reviewReserve, draftLimits.Tokens/4)
+		state.feedback = &answerFeedback{service: s, state: state, matter: matter, denied: map[string]judgment{}}
 	}
-	runner, err := agent.New(s.model, state.tools(), draftLimits)
+	runner, err := agent.New(s.model, state.tools(), s.limits)
 	if err != nil {
 		if s.logger != nil {
 			s.logger.Error("invalid agent configuration", "run_id", result.RunID, "error_type", "tool_schema")
@@ -254,6 +251,9 @@ func (s *Service) run(ctx context.Context, input Input, history []Turn, progress
 	calculationFacts := currentCalculationFacts(question)
 	turn := modelTurn(question, prior, prepared.Facts, calculationFacts)
 	matter.bind(&turn)
+	if state.feedback != nil {
+		turn.Reserve = state.feedback.reserve
+	}
 	for _, fact := range calculationFacts {
 		state.mathFacts[fact.ID] = fact
 	}
@@ -291,55 +291,26 @@ func (s *Service) run(ctx context.Context, input Input, history []Turn, progress
 			return issue(result, status.ServiceUnavailable, "咨询服务暂不可用。"), status.InternalError
 		}
 		result.note = answer.Note
-	case len(state.partial) > 0 && (budgetStop(run.StopReason) || run.StopReason == status.TerminalRejected):
+	case run.StopReason == status.UserCancelled:
+		return result.AsCancelled(), status.OK
+	case s.reviewEnabled:
+		answer.Issues = state.feedback.fallback
+		if len(state.partial) > 0 && (budgetStop(run.StopReason) || run.StopReason == status.TerminalRejected) {
+			// A malformed final submission can still contain independent, valid
+			// steps. Only show them after review within the original budget.
+			data := state.reviewData(matter, state.partial)
+			checked, usage := state.feedback.verify(ctx, data, run)
+			tokens += usage.Tokens
+			if usage.StopReason == status.Completed {
+				data.apply(state.partial, checked)
+				answer.Issues = state.partial
+			}
+		}
+	case budgetStop(run.StopReason) || run.StopReason == status.TerminalRejected:
 		answer.Issues = state.partial
 	}
-	var reviewed []reviewClaim
-	var findings judgments
-	var rejected []reviewClaim
-	if len(answer.Issues) > 0 && s.reviewEnabled && slices.ContainsFunc(answer.Issues, reviewable) {
-		if emit != nil && emit.Enabled() {
-			emit.Status("checking", "正在逐项核对适用条件和例外", StateRunning)
-		}
-		data := state.reviewData(matter, answer.Issues)
-		state.audit.setPhase("review")
-		checked, audit := s.review(ctx, data, run, s.observe(result.RunID, "review"))
-		tokens += audit.Tokens
-		run.ModelCalls += audit.ModelCalls
-		run.ToolCalls += audit.ToolCalls
-		run.Tokens += audit.Tokens
-		if ctx.Err() != nil {
-			return stopped(result, ctx.Err())
-		}
-		if audit.StopReason != status.Completed {
-			result.StopReason = audit.StopReason
-			result.Citations = state.cited(answer.Issues)
-			// Keep only references until an independently checked answer exists.
-			answer.Issues = nil
-		} else {
-			reviewed = data.Claims
-			findings = checked
-			rejected = data.apply(answer.Issues, checked)
-		}
-	}
-	if s.reviewEnabled && (len(rejected) > 0 || canRecover(result.StopReason, answer.Issues)) {
-		capacity := maxIssues - len(answer.Issues) + len(rejected)
-		repaired, cost := s.recoverAnswer(ctx, state, matter, run, result.RunID, reviewed, findings, capacity)
-		tokens += cost
-		if ctx.Err() != nil {
-			return stopped(result, ctx.Err())
-		}
-		if len(repaired) > 0 {
-			answer.Issues = mergeRevisions(answer.Issues, rejected, repaired)
-			result.StopReason = status.Completed
-		}
-		result.WebReferences = state.links
-	}
-	if len(answer.Issues) > 0 && s.reviewEnabled {
-		state.cleanAnswer(&answer)
-	}
-	if len(answer.Issues) == 0 && len(result.Citations) > 0 {
-		return issue(result, status.RetrievalOnly, incompleteMessage(result.StopReason)), status.OK
+	if ctx.Err() != nil {
+		return stopped(result, ctx.Err())
 	}
 	if len(answer.Issues) > 0 {
 		result.Issues, result.Citations = answer.Issues, state.cited(answer.Issues)
@@ -350,9 +321,6 @@ func (s *Service) run(ctx context.Context, input Input, history []Turn, progress
 		return result, status.OK
 	}
 	result.Citations = state.evidence()
-	if run.StopReason == status.UserCancelled {
-		return result.AsCancelled(), status.OK
-	}
 	if len(result.Citations) > 0 {
 		return issue(result, status.RetrievalOnly, incompleteMessage(run.StopReason)), status.OK
 	}
@@ -367,7 +335,7 @@ func (s *Service) run(ctx context.Context, input Input, history []Turn, progress
 	case status.TokenBudget, status.ModelBudget, status.ToolBudget, status.TerminalRejected:
 		return issue(result, status.ServiceUnavailable, incompleteMessage(run.StopReason)), status.OK
 	default:
-		return issue(result, status.InsufficientEvidence, state.missing("law")), status.OK
+		return issue(result, status.InsufficientEvidence, mixedNotice), status.OK
 	}
 }
 

@@ -19,6 +19,8 @@ LawQuery 是面向中国大陆通用法律检索与咨询的毕业设计。Go/Gi
 
 ## Bad case
 
+- 2026-12-14：两项草稿均被退回、只修订一项时曾显示完成，前端按主题重排并隐藏缺口，笔记仍是初稿。复核反馈进入同一 Agent 循环，按事项编号整稿重交，保留通过稿的顺序和笔记。回归见 TestCompleteRevisionsInSameLoop、TestPartialRevisionCannotFinishAtBudgetBoundary、TestOptionalReviewOnlyApprovesExactDraft 和 internal/web/final-answer.test.cjs。离线与浏览器模拟回放通过，真模型效果和成本待验。
+
 - 2026-12-13：合同未履约的混合草稿带追问时跳过重答，询问个人信息时延续旧咨询。检索词、结论、是否需要澄清由 Agent 决定。移除劳动条号置顶、固定答复、主题门禁和关键词删改，安全提示与来源核验独立保留。提示词与验证入口见 [提示词维护](internal/logic/consultation/prompts/README.md)。之前的召回率和欠薪耗时不能代表本版。
 
 - 2026-12-13：欠薪 → 我要携带什么证件？草稿有材料说明，终态零引用。Web 答复由模型逐项判断支持关系，程序核对已读来源、连续引文及事实定位，mixed 可局部重答并独立复核。快照 3、deepseek-flash 隔离回放最终两次均保留首轮 2 条及次轮 3 条引用，耗时 11.11 秒和 12.29 秒，六项语义对照两次通过。迭代中有漏项，终版仍有冗长及病句，不能据此判断全域可靠性。见 [校验和回归](docs/superpowers/specs/2026-12-13-answer-validation.md)。

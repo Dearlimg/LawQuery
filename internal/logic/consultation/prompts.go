@@ -15,9 +15,6 @@ var (
 	//go:embed prompts/reviewPrompt.md
 	reviewPrompt string
 
-	//go:embed prompts/repairPrompt.md
-	repairPrompt string
-
 	//go:embed prompts/tools/submit.md
 	submitDescription string
 

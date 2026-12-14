@@ -33,7 +33,7 @@ func TestIndependentConclusions(t *testing.T) {
 					}
 					return invoke("v", "review_issues", `{"checks":[{"index":0,"verdict":"mixed","quotes":[],"facts":[]}]}`), nil
 				case 5:
-					if req.Tools[0].Name != "submit_answer" || !strings.Contains(req.Messages[1].Content, extra) || !strings.Contains(req.Messages[1].Content, "mixed") {
+					if !strings.Contains(exchangeText(req), extra) || !strings.Contains(req.Messages[len(req.Messages)-1].Content, "mixed") {
 						t.Fatal(req.Messages)
 					}
 					return invoke("fix", submitAnswer, `{"issues":[{"status":"answered","text":"可以申请调解。","citation_ids":["a"]}]}`), nil
@@ -88,13 +88,13 @@ func TestRepairReceivesIndexedFeedback(t *testing.T) {
 		case 4:
 			return invoke("v", "review_issues", `{"checks":[{"index":0,"verdict":"rule","quotes":[{"id":"a","quote":"申请调解"}],"facts":[]},{"index":1,"verdict":"mixed","quotes":[],"facts":[]}]}`), nil
 		case 5:
-			payload := req.Messages[1].Content
+			payload := exchangeText(req)
 			if !includes(payload, "30日") || !strings.Contains(payload, "提起诉讼") || !strings.Contains(payload, "mixed") || !strings.Contains(payload, "findings") {
 				t.Fatal(payload)
 			}
-			return invoke("fix", submitAnswer, `{"issues":[{"status":"answered","text":"可以起诉。","citation_ids":["b"]}]}`), nil
+			return invoke("fix", submitAnswer, `{"issues":[{"status":"answered","text":"可以申请调解。","citation_ids":["a"]},{"status":"answered","text":"可以起诉。","citation_ids":["b"]}]}`), nil
 		case 6:
-			return invoke("v2", "review_issues", `{"checks":[{"index":0,"verdict":"rule","quotes":[{"id":"b","quote":"提起诉讼"}],"facts":[]}]}`), nil
+			return invoke("v2", "review_issues", `{"checks":[{"index":0,"verdict":"rule","quotes":[{"id":"a","quote":"申请调解"}],"facts":[]},{"index":1,"verdict":"rule","quotes":[{"id":"b","quote":"提起诉讼"}],"facts":[]}]}`), nil
 		}
 		t.Fatal(calls)
 		return agent.Response{}, nil

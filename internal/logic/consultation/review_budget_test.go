@@ -79,7 +79,7 @@ func TestWageRecoveryAtBudgetBoundary(t *testing.T) {
 						return invoke("bad", "review_issues", `{"checks":[]}`), nil
 					}
 				}
-				if req.Tools[0].Name == submitAnswer {
+				if req.Messages[len(req.Messages)-1].Role == agent.RoleTool {
 					return invoke("repair", submitAnswer, `{"issues":[{"status":"answered","text":"可以向劳动行政部门投诉。","citation_ids":["a"]}]}`), nil
 				}
 				if req.Tools[0].Name != "review_issues" || strings.Contains(req.Messages[1].Content, "额外补偿") {
@@ -163,21 +163,17 @@ func TestThreeSearchesElevenCitationsLastReview(t *testing.T) {
 }
 
 func TestPreserveAgentIssuesAcrossQuestions(t *testing.T) {
-	s := runState{question: "公司拖欠工资，我可以怎么处理？"}
-	answer := submittedAnswer{Issues: []Issue{
-		{Status: status.Answered, Text: "可以申请仲裁。"},
-		{Status: status.InsufficientEvidence, Text: "这部分缺少直接支持结论的法条。"},
-		{Status: status.NeedsReview, Text: "这部分未完成原文核对，暂不提供结论。"},
-	}}
-	s.cleanAnswer(&answer)
-	if len(answer.Issues) != 3 || answer.Issues[0].Status != status.Answered {
-		t.Error(answer)
-	}
-	s.question = "公司拖欠工资，我可以怎么处理？还要哪些材料？"
-	answer.Issues = append(answer.Issues, Issue{Status: status.InsufficientEvidence, Text: s.missing("materials")})
-	s.cleanAnswer(&answer)
-	if len(answer.Issues) != 4 {
-		t.Error("explicit follow-up gap lost")
+	for _, q := range []string{"公司拖欠工资，我可以怎么处理？", "还要哪些材料？"} {
+		model := modelFunc(func(_ context.Context, req agent.Request) (agent.Response, error) {
+			if req.Tools[0].Name == "review_issues" {
+				return invoke("r", "review_issues", `{"checks":[{"index":0,"verdict":"question","quotes":[],"facts":[]},{"index":1,"verdict":"question","quotes":[],"facts":[]}]}`), nil
+			}
+			return invoke("s", submitAnswer, `{"issues":[{"status":"insufficient_evidence","text":"材料清单还要确认。","citation_ids":[]},{"status":"needs_review","text":"费用也需要核实。","citation_ids":[]}]}`), nil
+		})
+		r, _ := New(model, &corpusFixture{}, agent.DefaultLimits(), nil).WithApplicabilityReview().Run(t.Context(), Input{Message: q}, nil)
+		if len(r.Issues) != 2 || r.Issues[0].Text != "材料清单还要确认。" || r.Issues[1].Text != "费用也需要核实。" {
+			t.Fatal(r)
+		}
 	}
 }
 

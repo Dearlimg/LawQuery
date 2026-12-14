@@ -125,12 +125,11 @@ func TestReviewRepairsOnlyUnverifiedChecks(t *testing.T) {
 	}
 }
 
-func TestRepeatedUnverifiedNotice(t *testing.T) {
+func TestDistinctUnverifiedStepsKeepTheirPositions(t *testing.T) {
 	answer := submittedAnswer{Issues: []Issue{{Status: status.Answered}, {Status: status.Answered}}}
 	in := reviewInput{Claims: []reviewClaim{{Index: 0}, {Index: 1}}}
 	in.apply(answer.Issues, judgments{})
-	newRunState(nil, corpus.Snapshot{}).cleanAnswer(&answer)
-	if len(answer.Issues) != 1 || answer.Issues[0].Status != status.NeedsReview {
+	if len(answer.Issues) != 2 || answer.Issues[0].Status != status.NeedsReview || answer.Issues[1].Status != status.NeedsReview {
 		t.Fatal(answer)
 	}
 }

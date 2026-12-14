@@ -29,7 +29,16 @@ type Definition struct {
 	Parameters  json.RawMessage `json:"parameters"`
 }
 
+// ToolCheck lets a tool consult an isolated verifier. Its usage is charged to
+// the calling turn. A nonempty Feedback keeps the original tool exchange open.
+type ToolCheck struct {
+	Usage    Result
+	Feedback json.RawMessage
+	Stop     status.Code
+}
+
 type Tool struct {
+	Check      func(context.Context, json.RawMessage, Result) ToolCheck
 	Definition Definition
 	Run        func(context.Context, json.RawMessage) (json.RawMessage, error)
 	Terminal   bool
@@ -74,8 +83,17 @@ type Request struct {
 	MaxOutput int
 }
 
+// Reserve holds back capacity for tool-side work. It is recomputed after
+// each exchange, so a verified candidate can use the last call to finish.
+type Reserve struct {
+	ModelCalls int
+	ToolCalls  int
+	Tokens     int
+}
+
 // Turn separates optional history from the messages required for the current question.
 type Turn struct {
+	Reserve  func() Reserve
 	System   []Message
 	History  [][]Message
 	Context  []Message

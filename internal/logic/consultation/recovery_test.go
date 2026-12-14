@@ -36,7 +36,7 @@ func TestWageRecovery(t *testing.T) {
 					}
 					return invoke("audit", "review_issues", `{"checks":[{"index":0,"verdict":"missing_condition","quotes":[],"facts":[]}]}`), nil
 				case 4:
-					if req.Tools[0].Name != submitAnswer {
+					if req.Messages[len(req.Messages)-1].Role != agent.RoleTool {
 						t.Fatal("expected agent repair")
 					}
 					return invoke("new", submitAnswer, `{"issues":[
@@ -55,6 +55,9 @@ func TestWageRecovery(t *testing.T) {
 				return agent.Response{}, nil
 			})
 			limits := agent.DefaultLimits()
+			if mode == "failedReview" {
+				limits.ModelCalls = 5
+			}
 			if mode == "limited" {
 				limits.ModelCalls = 3
 			}
@@ -99,11 +102,15 @@ func TestConciseRecoveryWithReadEvidenceOnly(t *testing.T) {
 		case 4:
 			return invoke("audit", "review_issues", `{"checks":[{"index":0,"verdict":"unsupported","quotes":[],"facts":[]}]}`), nil
 		case 5:
-			if len(req.Tools) < 2 || req.Tools[0].Name != submitAnswer || len(req.Messages) != 2 || includes(req.Messages[1].Content, "未读干扰") || !strings.Contains(req.Messages[1].Content, "当事人可以申请调解") {
-				t.Fatal(req.Messages)
+			last := req.Messages[len(req.Messages)-1]
+			if len(req.Tools) < 2 || last.ToolCallID != "d" || !strings.Contains(last.Content, "unsupported") || !strings.Contains(exchangeText(req), "当事人可以申请调解") {
+				t.Fatal("lost evidence or review feedback")
 			}
 			return invoke("new", submitAnswer, `{"issues":[{"status":"answered","text":"可以申请调解。","citation_ids":["a"]}]}`), nil
 		case 6:
+			if strings.Contains(req.Messages[1].Content, "未读干扰") {
+				t.Fatal("unread source in review")
+			}
 			return invoke("check", "review_issues", `{"checks":[{"index":0,"verdict":"rule","quotes":[{"id":"a","quote":"可以申请调解"}],"facts":[]}]}`), nil
 		}
 		t.Fatal(calls)
