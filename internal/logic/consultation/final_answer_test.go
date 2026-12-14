@@ -73,6 +73,16 @@ func TestCompleteRevisionsInSameLoop(t *testing.T) {
 	if resets != 3 || visible != "还无法确认当地办理时长。可以提出申请。" {
 		t.Fatal(resets, visible)
 	}
+	if r.Process == nil || len(r.Process.Steps) != 10 {
+		t.Fatalf("missing revision history: %+v", r.Process)
+	}
+	steps := r.Process.Steps
+	if steps[3].State != "revision" || steps[3].Summary != "2 段需要修订" {
+		t.Fatal(steps[3])
+	}
+	if steps[5].State != StateFailed || steps[9].Summary != "2 段通过复核" {
+		t.Fatal(steps)
+	}
 	if code != status.OK || r.StopReason != status.Completed || len(r.Issues) != 2 || r.Issues[0].Text != "还无法确认当地办理时长。" || r.Issues[1].Text != "可以提出申请。" || r.note != "待确认受理地" || tokens != 8*64 {
 		t.Fatal(r, tokens)
 	}

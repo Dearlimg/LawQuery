@@ -220,6 +220,7 @@ func (s *runState) calculate(_ context.Context, args json.RawMessage) (json.RawM
 		return nil, invalid
 	}
 	s.calculations[result.ID] = result
+	s.describe(result.Value + " " + result.Unit)
 	return json.Marshal(result)
 }
 

@@ -32,6 +32,11 @@ func (s *runState) webSearch(ctx context.Context, args json.RawMessage) (json.Ra
 		return nil, agent.Rejection{Code: status.InvalidArguments, Hint: "本轮联网次数已用完，按已有证据提交。"}
 	}
 	s.webCalls++
+	step := s.currentActivity()
+	if step != nil {
+		step.Scope = in.Region + " · " + in.Subject
+		s.publishActivity(*step)
+	}
 	if s.emit != nil && s.emit.Enabled() {
 		s.emit.Status("web_search", "正在查询官方网页 · "+in.Subject, StateRunning)
 	}
@@ -59,9 +64,20 @@ func (s *runState) webSearch(ctx context.Context, args json.RawMessage) (json.Ra
 		)
 	}
 	if err != nil || len(refs) == 0 {
+		switch {
+		case errors.Is(err, context.DeadlineExceeded):
+			s.describe("联网查询超时")
+		case err != nil && !errors.Is(err, officialweb.ErrNoPage):
+			s.describe("联网查询暂不可用")
+		default:
+			s.describe("未获得可核对的官方网页")
+		}
 		return json.Marshal(map[string]string{"status": "unavailable", "hint": "未获得可核对的官方网页，不能推断费用、电话或办理要求。"})
 	}
 	for _, ref := range refs {
+		if step != nil {
+			step.Links = append(step.Links, PublicLink{Title: ref.Title, URL: ref.URL})
+		}
 		duplicate := false
 		for _, prior := range s.links {
 			if prior.URL == ref.URL && prior.Excerpt == ref.Excerpt {

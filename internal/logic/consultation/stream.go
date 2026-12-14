@@ -20,6 +20,7 @@ import (
 // typed part 类型名。命名与业界一致，便于前端按 type 分派。
 const (
 	PartStart               = "start"
+	PartActivity            = "activity"
 	PartStartStep           = "start-step"
 	PartFinishStep          = "finish-step"
 	PartStatus              = "status"
@@ -64,6 +65,7 @@ const (
 // IssueIndex 用指针以区分争点 0 与「未指定」。
 type Part struct {
 	Type           string            `json:"type"`
+	Activity       *Activity         `json:"activity,omitempty"`
 	RunID          string            `json:"runId,omitempty"`
 	Mode           string            `json:"mode,omitempty"`
 	MessageID      string            `json:"messageId,omitempty"`

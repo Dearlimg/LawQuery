@@ -7,6 +7,7 @@ import (
 	"errors"
 	"log/slog"
 	"slices"
+	"time"
 
 	"LawQuery/internal/dao/corpus"
 	"LawQuery/internal/logic/agent"
@@ -29,6 +30,7 @@ type Issue struct {
 
 type Result struct {
 	note           string
+	Process        *Process                `json:"process,omitempty"`
 	WebReferences  []officialweb.Reference `json:"web_references,omitempty"`
 	SafetyNotice   string                  `json:"safety_notice,omitempty"`
 	RunID          string                  `json:"run_id"`
@@ -216,6 +218,13 @@ func (s *Service) run(ctx context.Context, input Input, history []Turn, progress
 	}
 
 	state := newRunState(s.corpus, snapshot, emit)
+	started := time.Now()
+	defer func() {
+		if len(state.process.Steps) > 0 && result.StopReason != status.UserCancelled {
+			state.process.DurationMS = time.Since(started).Milliseconds()
+			result.Process = &state.process
+		}
+	}()
 	state.warn = warn
 	state.audit = &validationAudit{logger: s.logger, runID: result.RunID, phase: "draft"}
 	defer func() { state.audit.finish(result.Issues, len(result.Citations)) }()
@@ -259,6 +268,7 @@ func (s *Service) run(ctx context.Context, input Input, history []Turn, progress
 	}
 	observeFn := func(event agent.Event) {
 		logEvent(event)
+		state.observeActivity(event)
 		if bridge != nil {
 			bridge.onEvent(event)
 		}
@@ -299,12 +309,18 @@ func (s *Service) run(ctx context.Context, input Input, history []Turn, progress
 			// A malformed final submission can still contain independent, valid
 			// steps. Only show them after review within the original budget.
 			data := state.reviewData(matter, state.partial)
+			state.beginActivity("review_answer")
+			reviewStarted := time.Now()
 			checked, usage := state.feedback.verify(ctx, data, run)
 			tokens += usage.Tokens
-			if usage.StopReason == status.Completed {
-				data.apply(state.partial, checked)
+			reviewCode := usage.StopReason
+			if reviewCode == status.Completed {
+				rejected := data.apply(state.partial, checked)
+				state.reviewSummary(len(data.Claims), len(rejected))
+				reviewCode = status.OK
 				answer.Issues = state.partial
 			}
+			state.endActivity(reviewCode, time.Since(reviewStarted))
 		}
 	case budgetStop(run.StopReason) || run.StopReason == status.TerminalRejected:
 		answer.Issues = state.partial

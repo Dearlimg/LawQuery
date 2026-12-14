@@ -471,7 +471,7 @@ function isCancelled(result) {
   return result.status === codes.cancelled || result.stop_reason === codes.userCancelled;
 }
 
-function renderResult(turn, result, research) {
+function renderResult(turn, result, process) {
   const source = result.route === routes.source;
   const stopped = isCancelled(result);
   renderHeader(turn, source ? '法条查询' : stopped ? '已停止' : '');
@@ -510,18 +510,20 @@ function renderResult(turn, result, research) {
   if (!body.childElementCount) {
     body.append(element('p', 'response-text', issueLabels.get(result.status) || '本次请求未返回可显示的结果。'));
   }
+  if (process || result.process) {
+    const trace = (process || new ProcessView()).finish(result, { cited, cards, verifiedOn: result.verified_on });
+    if (trace) turn.content.append(trace);
+  }
   turn.content.append(body);
 
   if (result.web_references?.length && !stopped) {
     const section = element('details', 'research-details web-references');
     section.append(element('summary', '', '联网参考 · 官方网页'));
     for (const ref of result.web_references) {
-      const href = validSourceURL(ref.url);
-      if (!href || !href.startsWith('https://') || !new URL(href).hostname.endsWith('.gov.cn')) continue;
-      const link = element('a', '', ref.title);
-      Object.assign(link, { href, target: '_blank', rel: 'noopener noreferrer' });
+      const link = officialLink(ref);
+      if (!link) continue;
       const card = element('div', 'response-text');
-      card.append(link, element('small', '', ' · ' + new URL(href).hostname + ' · 检索于 ' +
+      card.append(link, element('small', '', ' · ' + link.hostname + ' · 检索于 ' +
         new Date(ref.checked_at).toLocaleString('zh-CN')));
       if (ref.excerpt) card.append(element('p', '', ref.excerpt));
       section.append(card);
@@ -543,25 +545,6 @@ function renderResult(turn, result, research) {
       citations.append(card);
     }
     turn.content.append(citations);
-  }
-  if (research && !research.hidden) {
-    for (const entry of research.querySelectorAll('.research-entry')) {
-      const rows = entry.querySelectorAll('[data-hit-id]');
-      if (!rows.length) continue;
-      let used = 0;
-      for (const row of rows) {
-        const id = row.dataset.hitId;
-        if (cited.has(id)) {
-          used++;
-          row.append(' · 已引用', citationMarker(cards.get(id), result.verified_on));
-        } else {
-          row.append(' · 未引用');
-        }
-      }
-      entry.querySelector('small').textContent = rows.length + ' 条候选 · 引用 ' + used + ' 条';
-    }
-    research.open = false;
-    turn.content.append(research);
   }
 }
 
@@ -630,7 +613,7 @@ class StreamView {
     this.turn = turn;
     this.lastID = 0;
     this.usedParts = false;
-    this.queries = new Map();
+    this.process = new ProcessView();
     this.answers = new Map();
     this.liveStep = false;
     this.draftHistory = [];
@@ -638,14 +621,7 @@ class StreamView {
     this.frame = 0;
 
     this.drafts = element('div', 'stream-drafts');
-    this.research = element('details', 'research-details');
-    this.research.hidden = true;
-    this.researchLabel = element('span', '', '检索记录');
-    const summary = element('summary');
-    summary.append(icon('chevron'), this.researchLabel);
-    this.researchList = element('ol', 'research-list');
-    this.research.append(summary, this.researchList);
-    turn.content.append(this.drafts, this.research);
+    turn.content.append(this.process.root, this.drafts);
   }
 
   accept(id, part) {
@@ -653,6 +629,17 @@ class StreamView {
     this.lastID = id;
     this.usedParts = true;
     switch (part.type) {
+      case 'activity': {
+        const step = part.activity;
+        this.process.hasActivity = true;
+        this.process.update(step);
+        if (step?.state === 'running') {
+          const action = activityTypes.get(step.kind)?.[2] || '正在调用工具';
+          const phase = ['search_statutes', 'web_search'].includes(step.kind) ? 'searching' : 'checking';
+          renderProgress(this.turn, step.summary || action, phase);
+        }
+        break;
+      }
       case 'start-step':
         this.liveStep = true;
         break;
@@ -664,19 +651,20 @@ class StreamView {
         if (part.stage === 'safety' && part.label) {
           if (!this.safety) {
             this.safety = element('aside', 'response-text', part.label);
-            this.drafts.before(this.safety);
+            this.process.root.before(this.safety);
           }
           break;
         }
-        if (part.label) renderProgress(this.turn, part.label, part.stage);
+        if (part.label && !this.process.hasActivity) renderProgress(this.turn, part.label, part.stage);
         break;
       case 'retrieval-start':
-        this.queries.set(part.queryId, part.query);
-        break;
       case 'retrieval-summary':
-        this.addRetrieval(part);
+        this.process.retrieval(part);
         break;
       case 'text-delta':
+        if (this.process.latest?.kind === 'model' && this.process.latest.state === 'running' && !this.process.latest.summary) {
+          this.process.update({ ...this.process.latest, summary: '正在起草答复' });
+        }
         this.queueText(part);
         break;
       case 'text-reset':
@@ -692,27 +680,11 @@ class StreamView {
     }
   }
 
-  addRetrieval(part) {
-    const query = this.queries.get(part.queryId);
-    const hits = Array.isArray(part.hits) ? part.hits : [];
-    const item = element('li', 'research-entry');
-    const title = element('div', 'research-query');
-    title.append(element('span', '', query || '审核资料'), element('small', '', hits.length ? hits.length + ' 条候选' : '未找到候选'));
-    item.append(title);
-    if (hits.length) {
-      const list = element('ul', 'research-hits');
-      for (const hit of hits) {
-        const article = /^\d+$/.test(hit.article) ? '第' + hit.article + '条' : hit.article;
-        const row = element('li', '', [hit.title, article].filter(Boolean).join(' · '));
-        row.dataset.hitId = hit.id || '';
-        list.append(row);
-      }
-      item.append(list);
-    }
-    this.researchList.append(item);
-    this.research.hidden = false;
-    this.researchLabel.textContent = '检索记录 · ' + this.researchList.childElementCount + ' 次';
-    maybeScroll();
+  showInterrupted() {
+    renderHeader(this.turn);
+    if (this.safety) this.turn.content.append(this.safety);
+    const trace = this.process.finish();
+    if (trace) this.turn.content.append(trace);
   }
 
   queueText(part) {
@@ -1160,10 +1132,10 @@ async function finishRequest(request, view, code, data) {
     return;
   }
   if (resultAvailable(data)) {
-    const researchFocus = view.research.contains(document.activeElement);
-    renderResult(turn, data, view.research);
+    const processFocus = view.process.root.contains(document.activeElement);
+    renderResult(turn, data, view.process);
     if (!isCancelled(data) && !request.cancelling) view.showDraftHistory();
-    if (researchFocus) view.research.querySelector('summary').focus({ preventScroll: true });
+    if (processFocus) view.process.root.querySelector('summary').focus({ preventScroll: true });
     maybeScroll();
     if (workspaceSession && !accountMode) {
       await loadHistory().catch(() => showNotice('暂时无法刷新临时咨询列表。'));
@@ -1185,8 +1157,7 @@ async function finishRequest(request, view, code, data) {
     return;
   }
 
-  renderHeader(turn);
-  if (view.safety) turn.content.append(view.safety);
+  view.showInterrupted();
   const feedback = errorMessages.get(code) || '暂时无法获取结果，请重试。';
   turn.content.append(element('p', 'response-text', feedback));
   if (code !== codes.badRequest && code !== codes.tooLarge) {
@@ -1212,7 +1183,7 @@ async function submit(input, key = createKey(), previousTurn = null) {
       request.action = input.mode === routes.source && payload.stage === 'searching'
         ? '正在查找原文'
         : progressLabels[payload.stage];
-      renderProgress(turn, request.action, payload.stage);
+      if (!view.process.hasActivity) renderProgress(turn, request.action, payload.stage);
     }
     // 新协议下 issue 帧是冗余的：答案已由 text-delta 逐字渲染。
     if (event === 'issue' && !view.usedParts && payload.status !== codes.cancelled) {
@@ -1245,12 +1216,12 @@ async function submit(input, key = createKey(), previousTurn = null) {
   } catch {
     view.resetDrafts();
     const feedback = '连接中断，暂时无法确认结果。请重试这条请求。';
-    renderHeader(turn);
-    if (view.safety) turn.content.append(view.safety);
+    view.showInterrupted();
     turn.content.append(element('p', 'response-text', feedback));
     appendRetry(request, { replay: true });
     announce(feedback);
   } finally {
+    clearInterval(view.process.timer);
     active = null;
     syncControls();
   }

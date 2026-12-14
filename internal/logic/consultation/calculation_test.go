@@ -113,6 +113,9 @@ func TestCalculationUsesCurrentFactsAndRendersVerifiedResult(t *testing.T) {
 	})
 	service := New(model, &corpusFixture{}, agent.DefaultLimits(), nil)
 	result, code := service.Run(t.Context(), Input{Message: question}, nil)
+	if result.Process == nil || len(result.Process.Steps) < 2 || result.Process.Steps[1].Summary != "0.25 元" {
+		t.Fatalf("missing calculation summary: %+v", result.Process)
+	}
 	if code != status.OK || result.Status != status.Answered || !strings.Contains(result.Issues[0].Text, "0.25 元") ||
 		!strings.Contains(result.Issues[0].Text, "－0.05元") {
 		t.Fatalf("missing server-rendered amount or source: %+v / %s", result, code)

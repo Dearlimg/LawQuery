@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"strconv"
 
 	"LawQuery/internal/logic/agent"
 	"LawQuery/internal/status"
@@ -62,6 +63,7 @@ func (f *answerFeedback) check(ctx context.Context, raw json.RawMessage, used ag
 		return agent.ToolCheck{Stop: status.InvalidModelOutput}
 	}
 	if final && bytes.Equal(f.approved, raw) {
+		f.state.describe("沿用已通过预审的答复")
 		return agent.ToolCheck{}
 	}
 	f.approved = nil
@@ -76,6 +78,7 @@ func (f *answerFeedback) check(ctx context.Context, raw json.RawMessage, used ag
 	// sees verdicts for the original text in its own tool history.
 	safe := slices.Clone(issues)
 	rejected := data.apply(safe, checked)
+	f.state.reviewSummary(len(data.Claims), len(rejected))
 	report := verification{Accepted: len(rejected) == 0, Findings: []issueFinding{}}
 	if report.Accepted {
 		if final {
@@ -132,6 +135,11 @@ func (f *answerFeedback) verify(ctx context.Context, data reviewInput, used agen
 	}
 	if emit := f.state.emit; emit != nil && emit.Enabled() {
 		emit.Status("checking", "正在核对答复与依据", StateRunning)
+		if step := f.state.currentActivity(); step != nil {
+			progress := *step
+			progress.Summary = "正在复核 " + strconv.Itoa(len(pending)) + " 段答复与依据"
+			f.state.publishActivity(progress)
+		}
 	}
 	f.state.audit.setPhase("review")
 	defer f.state.audit.setPhase("draft")

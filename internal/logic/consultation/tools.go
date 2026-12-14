@@ -28,6 +28,7 @@ const (
 )
 
 type runState struct {
+	process  Process
 	audit    *validationAudit
 	feedback *answerFeedback
 
@@ -149,9 +150,11 @@ func (s *runState) tools() []agent.Tool {
 					return nil, agent.Rejection{Code: status.InvalidArguments}
 				}
 				if input.Assessment != "ongoing" {
+					s.describe("未触发安全提示")
 					return json.RawMessage(`{"shown":false}`), nil
 				}
 				s.warn()
+				s.describe("已显示安全提示")
 				return json.RawMessage(`{"shown":true}`), nil
 			},
 		})
@@ -230,6 +233,12 @@ func (s *runState) search(ctx context.Context, args json.RawMessage) (json.RawMe
 	if queryID != "" {
 		s.emit.RetrievalSummary(queryID, HitsFrom(matches), time.Since(started))
 	}
+	if step := s.currentActivity(); step != nil {
+		step.Hits = HitsFrom(matches)
+		if exists {
+			step.Summary = "复用本轮检索结果"
+		}
+	}
 	return json.Marshal(candidates)
 }
 
@@ -255,6 +264,7 @@ func (s *runState) get(_ context.Context, args json.RawMessage) (json.RawMessage
 			return nil, agent.Rejection{Code: status.InvalidArguments}
 		}
 		docs := make([]json.RawMessage, 0, len(input.IDs))
+		delivered := make([]corpus.Citation, 0, len(input.IDs))
 		size := 2 // JSON array delimiters
 		for _, id := range input.IDs {
 			doc, exists := s.byID[id]
@@ -271,13 +281,20 @@ func (s *runState) get(_ context.Context, args json.RawMessage) (json.RawMessage
 			size += len(raw)
 			if size <= agent.MaxToolPayload || len(docs) == 0 {
 				docs = append(docs, raw)
+				delivered = append(delivered, doc)
 			}
+		}
+		if step := s.currentActivity(); step != nil {
+			step.Hits = HitsFrom(delivered)
 		}
 		return json.Marshal(docs)
 	}
 	evidence, ok := s.byID[input.ID]
 	if !ok {
 		return nil, agent.Rejection{Code: status.InvalidCitation}
+	}
+	if step := s.currentActivity(); step != nil {
+		step.Hits = HitsFrom([]corpus.Citation{evidence})
 	}
 	return json.Marshal(modelEvidence(evidence))
 }
