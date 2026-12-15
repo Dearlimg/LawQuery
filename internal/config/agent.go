@@ -11,16 +11,19 @@ import (
 
 const (
 	maxAgentDuration = time.Minute
-	maxModelCalls    = 12
-	maxToolCalls     = 24
-	maxInputTokens   = 64000
+	maxModelCalls    = 24
+	maxToolCalls     = 48
+	maxInputTokens   = 192000
 	maxOutputTokens  = 4096
 )
 
 var ErrModelKeyMissing = errors.New("DEEPSEEK_API_KEY is required for model verification")
 
 func LoadAgentLimits() (agent.Limits, error) {
-	limits := agent.DefaultLimits()
+	// Consultation budgets include tool context, corrections and independent review.
+	limits := agent.Limits{
+		Timeout: 45 * time.Second, ModelCalls: 20, ToolCalls: 32, Tokens: 128000, MaxOutput: 2048,
+	}
 	duration, err := loadModelTimeout(limits.Timeout)
 	if err != nil {
 		return agent.Limits{}, err

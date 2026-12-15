@@ -17,26 +17,21 @@ func reports(messages ...string) []Turn {
 	return turns
 }
 
-func TestAgentSignalsDanger(t *testing.T) {
-	calls := 0
+func TestAgentChoosesConditionalAdvice(t *testing.T) {
 	model := modelFunc(func(_ context.Context, req agent.Request) (agent.Response, error) {
-		calls++
-		if calls == 1 {
-			return invoke("danger", "signal_danger", `{"quote":"他们来了","assessment":"ongoing"}`), nil
+		for _, d := range req.Tools {
+			if d.Name == "signal_danger" {
+				t.Fatal("domain-specific routing")
+			}
 		}
-		return invoke("ask", submitAnswer, `{"issues":[{"status":"needs_clarification","text":"现在安全吗？","citation_ids":[]}]}`), nil
+		return invoke("reply", submitAnswer, `{"issues":[{"status":"needs_clarification","text":"请先确认现在是否安全。","citation_ids":[]}]}`), nil
 	})
-	svc := New(model, &corpusFixture{}, agent.DefaultLimits(), nil)
-	var notice string
-	r, _ := svc.RunWithEvents(t.Context(), Input{Message: "他们来了"}, reports("对方恐吓我"), NewEmitter("fixture", func(_ int64, p Part) {
-		if p.Stage == "safety" {
-			notice = p.Label
-		}
-	}))
-	if !strings.Contains(notice, "110") || r.SafetyNotice != notice || calls != 2 {
-		t.Fatal(r, calls)
+	r, _ := New(model, &corpusFixture{}, agent.DefaultLimits(), nil).Run(t.Context(), Input{Message: "他们来了"}, reports("对方恐吓我"))
+	if r.SafetyNotice != "" || len(r.Issues) != 1 || r.Issues[0].Text != "请先确认现在是否安全。" {
+		t.Fatal(r)
 	}
 }
+
 func TestMatterSourceAndIsolation(t *testing.T) {
 	h := reports("房东不退押金，邮箱 test@example.com", "更正，押金是300元")
 	h[1].MessageID = "correction"

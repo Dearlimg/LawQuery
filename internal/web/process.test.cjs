@@ -83,6 +83,7 @@ test('live activities, results, interruption and historical replay', async t => 
     const activity = step => part({ type: 'activity', activity: step });
     const trace = page.locator('.process').last();
     const rows = trace.locator('.process-step');
+    steps[1].kind = width === 375 ? "lookup_statute" : "search_statutes";
     for (const step of steps.slice(0, 6)) {
       activity({ index: step.index, kind: step.kind, state: 'running' });
       if (step.index === 1) {

@@ -9,6 +9,7 @@ const { chromium } = require(process.env.LAWQUERY_BROWSER_PACKAGE || 'playwright
 const answer = {
   run_id: 'example', route: 'agent', status: 'answered', stop_reason: 'completed',
   issues: [
+    { status: 'guidance', text: '先整理材料。' },
     { status: 'needs_clarification', text: '先确认。' },
     { topic: 'labor', status: 'answered', text: '甲。', citation_ids: ['a'] },
     { status: 'insufficient_evidence', text: '地址未核实。' },
@@ -52,7 +53,7 @@ test('Agent order, gaps and inline sources survive stream completion and replay'
     for (const replay of [false, true]) {
       if (replay) await page.reload();
       const body = page.locator('.answer-body');
-      assert.equal(await body.textContent(), '先确认。甲。1地址未核实。乙。2期限待查。丙。1');
+      assert.equal(await body.textContent(), '先整理材料。先确认。甲。1地址未核实。乙。2期限待查。丙。1');
       assert.equal(await page.locator('.draft-history').count(), replay ? 0 : 1);
       await body.locator('.citation-marker').last().click();
       assert.match(await page.locator('dialog[open]').textContent(), /原文甲/);

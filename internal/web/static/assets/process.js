@@ -6,6 +6,8 @@ const activityTypes = new Map(Object.entries({
   get_evidence: ['book', '调取原文', '正在调取原文'],
   web_search: ['globe', '联网搜索', '正在搜索官方网页'],
   calculate_values: ['calculate', '数值计算', '正在计算'],
+  list_statutes: ['book', '查看法规目录', '正在查看法规目录'],
+  lookup_statute: ['search', '精查法条', '正在精查法条'],
   signal_danger: ['info', '安全提示', '正在核对安全提示'],
   review_answer: ['book', '复核答复', '正在复核答复'],
   submit_answer: ['check', '提交答复', '正在校验答复'],
@@ -69,9 +71,13 @@ function resultList(step, refs) {
   return list;
 }
 
+function isStatuteSearch(step) {
+  return step?.kind === 'search_statutes' || step?.kind === 'lookup_statute';
+}
+
 function activitySummary(step, count, refs) {
   if (step.state !== 'done') return step.summary || (step.state === 'running' ? '' : '未完成');
-  if (step.kind === 'search_statutes') {
+  if (isStatuteSearch(step)) {
     const used = refs && step.hits?.filter(hit => refs.cited.has(hit.id)).length;
     return [step.summary, count ? count + ' 条候选' : '未找到候选', used && '引用 ' + used + ' 条'].filter(Boolean).join(' · ');
   }
@@ -152,7 +158,7 @@ class ProcessView {
   retrieval(part) {
     if (part.type === 'retrieval-start') {
       const last = this.latest;
-      const current = last?.kind === 'search_statutes' && last.state === 'running' ? last :
+      const current = isStatuteSearch(last) && last.state === 'running' ? last :
         { index: this.steps.size, kind: 'search_statutes', state: 'running' };
       this.queries.set(current.index, part.query);
       this.search = current;
@@ -169,7 +175,7 @@ class ProcessView {
     const steps = process?.steps || [...this.steps.values()].map(entry => entry.step);
     if (!steps.length) return null;
     const elapsed = process?.duration_ms ?? performance.now() - this.started;
-    const searches = steps.filter(step => step.kind === 'search_statutes').length;
+    const searches = steps.filter(isStatuteSearch).length;
     const web = steps.filter(step => step.kind === 'web_search');
     const hasPages = web.some(step => step.links?.some(ref => officialURL(ref.url)));
     const webStatus = hasPages ? '联网 ' + web.length + ' 次' : '联网未获结果';

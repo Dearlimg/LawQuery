@@ -1,0 +1,139 @@
+package consultation
+
+import (
+	"encoding/json"
+
+	"LawQuery/internal/logic/agent"
+	"LawQuery/internal/status"
+)
+
+const lookupStatute = "lookup_statute"
+
+// These definitions are shared by the provider and the runner's JSON Schema validator.
+type schema map[string]any
+
+func definition(name, desc string, params schema) agent.Definition {
+	data, err := json.Marshal(params)
+	if err != nil {
+		panic(err)
+	}
+	return agent.Definition{Name: name, Description: desc, Parameters: data}
+}
+
+func object(fields schema, required ...string) schema {
+	result := schema{"type": "object", "additionalProperties": false, "properties": fields}
+	if len(required) > 0 {
+		result["required"] = required
+	}
+	return result
+}
+
+func textParam(desc string, maxLen int) schema {
+	return schema{"type": "string", "description": desc, "minLength": 1, "maxLength": maxLen, "pattern": `\S`}
+}
+
+func choice(desc string, options ...string) schema {
+	return schema{"description": desc, "type": "string", "enum": options}
+}
+
+func list(desc string, item schema, limit int) schema {
+	return schema{"description": desc, "type": "array", "items": item, "maxItems": limit}
+}
+
+func identifiers(desc string, minimum, maximum int) schema {
+	ids := list(desc, schema{"type": "string", "minLength": 1, "maxLength": 128, "pattern": `^\S+$`}, maximum)
+	ids["uniqueItems"] = true
+	ids["minItems"] = minimum
+	return ids
+}
+
+func dateParam() schema {
+	return schema{
+		"type": "string", "format": "date", "description": "已知适用日 YYYY-MM-DD，未知省略",
+		"pattern": `^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$`,
+	}
+}
+
+func searchSchema() schema {
+	return object(schema{
+		"query":           textParam("本轮需要核实的问题，不含身份信息", maxSearchRunes),
+		"applicable_date": dateParam(),
+	}, "query")
+}
+
+func lookupSchema() schema {
+	return object(schema{
+		"name":            textParam("法规全称或已收录别名", MaxSourceNameRunes),
+		"article":         textParam("条号，如第十二条、12、12-1", MaxArticleRunes),
+		"applicable_date": dateParam(),
+	}, "name", "article")
+}
+
+func readSchema() schema {
+	id := textParam("本轮候选 ID，和 ids 二选一", 128)
+	id["pattern"] = `^\S+$`
+	params := object(schema{"id": id, "ids": identifiers("本轮不同候选 ID，和 id 二选一，最多 10 条", 1, maxCitations)})
+	params["oneOf"] = []schema{{"required": []string{"id"}}, {"required": []string{"ids"}}}
+	return params
+}
+
+func calculationSchema() schema {
+	return object(schema{
+		"issue_id":      textParam("对应的答复事项编号", maxIssueIDRunes),
+		"confirmed_cny": schema{"type": "boolean", "description": "求和须确认均为确定人民币金额后传 true"},
+		"operation":     choice("日期差或金额求和", calendarDays, sumAmounts),
+		"fact_ids":      identifiers("本轮数字 ID，日期按起止顺序给两个", 2, maxMathFacts),
+	}, "issue_id", "operation", "fact_ids")
+}
+
+func answerSchema(signedIn, reviewed bool) schema {
+	states := []string{string(status.Answered), string(status.NeedsClarification), string(status.NeedsReview),
+		string(status.OutOfScope), string(status.InsufficientEvidence)}
+	if reviewed {
+		states = append(states, string(status.Guidance))
+	}
+	part := object(schema{
+		"issue_id":        textParam("稳定事项编号，初次可省略", maxIssueIDRunes),
+		"topic":           choice("可选主题", "labor", "injury", "rental", "contract", "family", "inheritance", "property", "personality", "civil_general", "tort"),
+		"status":          choice("本段答复状态", states...),
+		"text":            schema{"type": "string", "description": "本段面向用户的内容", "maxLength": maxIssueRunes},
+		"citation_ids":    identifiers("本段已读法条 ID，无引用填空数组", 0, maxCitations),
+		"calculation_ids": identifiers("本事项计算结果 ID", 0, maxCalculations),
+		"gap": choice("缺少的依据类别", "other_costs", "inspection_fee", "court_fee", "legal_aid", "materials",
+			"trial_time", "duration", "location", "procedure", "law"),
+	}, "status", "text", "citation_ids")
+	issues := list("按展示顺序提交完整答复", part, maxIssues)
+	issues["minItems"] = 1
+	params := schema{"issues": issues, "note": schema{"type": "string", "description": "可选事项摘要", "maxLength": maxEventRunes}}
+	if signedIn {
+		memory := object(schema{
+			"scope": choice("生效范围", "account", "conversation"),
+			"kind":  choice("账号偏好类型或会话事实 fact", "language", "tone", "detail", "structure", "fact"),
+			"quote": textParam("本轮用户连续原话", MaxPreferenceRunes),
+		}, "scope", "kind", "quote")
+		memory["description"] = "待用户确认的记忆提议"
+		params["memory_suggestion"] = memory
+	}
+	return object(params, "issues")
+}
+
+func reviewSchema() schema {
+	anchor := object(schema{
+		"id":    textParam("本段法条 ID", 128),
+		"quote": schema{"type": "string", "description": "连续原文短摘", "minLength": minAnchorRunes, "maxLength": maxIssueRunes},
+	}, "id", "quote")
+	verdict := choice("逐段判断", "question", "rule", "applied", "missing_fact", "missing_condition", "wrong_scope", "unsupported", "unrelated", "mixed")
+	facts := list("必要的用户原话，无则 []", schema{
+		"type": "string", "minLength": minAnchorRunes, "maxLength": MaxQuestionRunes,
+	}, maxMathFacts)
+	check := object(schema{
+		"index":   schema{"description": "照抄 expected_indices 中的编号，不得重排编号", "type": "integer", "minimum": 0, "maximum": maxIssues - 1},
+		"reason":  schema{"description": "未通过的理由", "type": "string", "maxLength": maxEventRunes},
+		"verdict": verdict,
+		"facts":   facts,
+		"quotes":  list("逐条引文，无则 []", anchor, maxCitations),
+	}, "index", "verdict", "quotes", "facts")
+	checks := list("每段恰好一次", check, maxIssues)
+	checks["minItems"] = 1
+	return object(schema{"checks": checks}, "checks")
+}

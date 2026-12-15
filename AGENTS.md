@@ -19,6 +19,8 @@ LawQuery 是面向中国大陆通用法律检索与咨询的毕业设计。Go/Gi
 
 ## Bad case
 
+- 2026-12-15 欠薪咨询连续追问引出新问题，检索和读取成功仍可在正式提交前耗尽预算。工具 Schema、调用纠错、预算反馈与法库目录挂在咨询层，Agent 自行决定优先级。参数回归见 TestParameterCorrections，真模型见 TestLiveToolContracts。按 stop_reason、首段实用性、原文支持和引用分别验收。保留失败与局限，见[咨询扩展与实测](docs/superpowers/specs/2026-12-15-agent-extensions.md)。
+
 - 2026-12-14：联网工具正常返回但没有可核对网页、草稿退回再提交时，原进度行无法回看结果。咨询页按真实事件展现步骤，联网无结果单独标记，引用只认最终答复。历史摘要不保存检索词、原始参数或推理。回归见 TestActivityStreamAndStoredProcess、TestCompleteRevisionsInSameLoop 和 internal/web/process.test.cjs。桌面、手机模拟回放及本地 Go 服务合成验证通过，线上真模型待验。
 
 - 2026-12-14：两项草稿均被退回、只修订一项时曾显示完成，前端按主题重排并隐藏缺口，笔记仍是初稿。复核反馈进入同一 Agent 循环，按事项编号整稿重交，保留通过稿的顺序和笔记。回归见 TestCompleteRevisionsInSameLoop、TestPartialRevisionCannotFinishAtBudgetBoundary、TestOptionalReviewOnlyApprovesExactDraft 和 internal/web/final-answer.test.cjs。离线与浏览器模拟回放通过，真模型效果和成本待验。

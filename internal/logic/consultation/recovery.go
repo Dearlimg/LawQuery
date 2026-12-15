@@ -26,6 +26,7 @@ type answerFeedback struct {
 	approved json.RawMessage
 	fallback []Issue
 	denied   map[string]judgment
+	verified map[string]judgment
 }
 
 func (f *answerFeedback) reserve() agent.Reserve {
@@ -117,6 +118,13 @@ func (c reviewClaim) key() string {
 	return string(key)
 }
 
+// The matter, question and source snapshot are immutable during one turn.
+// Only reuse a cited judgment for an identical paragraph, index and ordered source IDs.
+func (c reviewClaim) exactKey() string {
+	key, _ := json.Marshal(c)
+	return string(key)
+}
+
 func (f *answerFeedback) verify(ctx context.Context, data reviewInput, used agent.Result) (judgments, agent.Result) {
 	cached := []judgment{}
 	pending := make([]reviewClaim, 0, len(data.Claims))
@@ -124,6 +132,10 @@ func (f *answerFeedback) verify(ctx context.Context, data reviewInput, used agen
 	for _, claim := range data.Claims {
 		if prior, ok := f.denied[claim.key()]; ok {
 			prior.Index = claim.Index
+			cached = append(cached, prior)
+			continue
+		}
+		if prior, ok := f.verified[claim.exactKey()]; ok && data.supported(claim, prior) {
 			cached = append(cached, prior)
 			continue
 		}
@@ -149,6 +161,11 @@ func (f *answerFeedback) verify(ctx context.Context, data reviewInput, used agen
 		claim := byIndex[j.Index]
 		if !data.supported(claim, j) {
 			f.denied[claim.key()] = j
+		} else if !claim.Question && len(claim.IDs) > 0 {
+			if f.verified == nil {
+				f.verified = make(map[string]judgment)
+			}
+			f.verified[claim.exactKey()] = j
 		}
 	}
 	checked.Checks = append(checked.Checks, cached...)

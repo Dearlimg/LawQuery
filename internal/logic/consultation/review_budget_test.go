@@ -79,6 +79,12 @@ func TestWageRecoveryAtBudgetBoundary(t *testing.T) {
 						return invoke("bad", "review_issues", `{"checks":[]}`), nil
 					}
 				}
+				if mode == "format" && calls == 5 {
+					if req.Tools[0].Name != "review_issues" || !strings.Contains(req.Messages[1].Content, "correct_example") {
+						t.Fatal("missing correction in reviewer context")
+					}
+					return invoke("repaired", "review_issues", `{"checks":[{"index":0,"verdict":"mixed","quotes":[],"facts":[]}]}`), nil
+				}
 				if req.Messages[len(req.Messages)-1].Role == agent.RoleTool {
 					return invoke("repair", submitAnswer, `{"issues":[{"status":"answered","text":"可以向劳动行政部门投诉。","citation_ids":["a"]}]}`), nil
 				}

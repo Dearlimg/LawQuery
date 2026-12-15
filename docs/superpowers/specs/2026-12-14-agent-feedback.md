@@ -1,5 +1,7 @@
 # LawQuery 对话与复核回归
 
+本文记录 12 月 14 日的实现。独立提示工具已移除，现行工具、预算和复核流程见[咨询扩展与实测](2026-12-15-agent-extensions.md)。
+
 ## 设计与边界
 
 参考 [Codex agent loop](https://openai.com/index/unrolling-the-codex-agent-loop/) 的工具反馈循环和 [Claude Code](https://code.claude.com/docs/en/how-claude-code-works) 的上下文、行动、验证流程。LawQuery 在同一模型上分离生成与复核的上下文。复核不共享主模型的工具轨迹，只看当前问题、用户原话索引、参考笔记、本批主张及其引文。两次调用仍可能犯相同的语义错误。

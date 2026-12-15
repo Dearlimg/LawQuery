@@ -141,6 +141,15 @@ func TestReviewFailureWithholdsDraft(t *testing.T) {
 			})
 			svc := New(model, &corpusFixture{}, agent.DefaultLimits(), nil).WithApplicabilityReview()
 			r, _ := svc.Run(t.Context(), Input{Message: "测试"}, nil)
+			if fail == "invalid" {
+				if calls != 6 || r.Status != status.NeedsReview || r.StopReason != status.ToolCorrectionLimit {
+					t.Fatal(calls, r)
+				}
+				if len(r.Citations) != 0 || strings.Contains(r.Issues[0].Text, "未经确认") {
+					t.Fatal("unreviewed draft")
+				}
+				return
+			}
 			if r.Status != status.RetrievalOnly || strings.Contains(r.Issues[0].Text, "未经确认") || len(r.Citations) != 1 {
 				t.Fatal(r)
 			}

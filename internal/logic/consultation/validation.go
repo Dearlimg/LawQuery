@@ -41,9 +41,14 @@ func (a *validationAudit) record(index int, rule string, count int, quotes ...in
 	}
 }
 
-func (a *validationAudit) finish(issues []Issue, citations int) {
+func (a *validationAudit) finish(result Result, candidates int) {
 	if a == nil || a.logger == nil {
 		return
+	}
+	issues := result.Issues
+	citations := len(result.Citations)
+	if result.Status == status.RetrievalOnly {
+		citations = 0
 	}
 	answered, gaps := 0, 0
 	for _, i := range issues {
@@ -56,6 +61,6 @@ func (a *validationAudit) finish(issues []Issue, citations int) {
 	a.logger.Info(
 		"consultation result",
 		"run_id", a.runID, "issue_count", len(issues), "answered_count", answered,
-		"evidence_gap_count", gaps, "citation_count", citations,
+		"evidence_gap_count", gaps, "citation_count", citations, "candidate_count", candidates,
 	)
 }

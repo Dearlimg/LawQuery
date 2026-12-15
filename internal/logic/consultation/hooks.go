@@ -1,0 +1,123 @@
+package consultation
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"slices"
+
+	"LawQuery/internal/logic/agent"
+	"LawQuery/internal/status"
+)
+
+// turnHooks composes request-scoped extensions using only public runner seams.
+// Callbacks run synchronously in registration order. No state is shared between turns.
+type turnHooks struct {
+	before   []func(agent.Request) agent.Request
+	events   []func(agent.Event)
+	reserves []func() agent.Reserve
+	reason   status.Code
+}
+
+func (h *turnHooks) useCorrections(tools []agent.Tool, cancel context.CancelFunc) {
+	c := newCorrectionHooks(tools, func() {
+		h.reason = status.ToolCorrectionLimit
+		cancel()
+	})
+	h.before = append(h.before, c.beforeModel)
+	h.events = append(h.events, c.observe)
+	h.reserves = append(h.reserves, c.reserve)
+}
+
+func (h *turnHooks) beforeModel(req agent.Request) agent.Request {
+	for _, fn := range h.before {
+		req = fn(req)
+	}
+	return req
+}
+
+func (h *turnHooks) observe(e agent.Event) {
+	for _, fn := range h.events {
+		fn(e)
+	}
+}
+
+func (h *turnHooks) reserve() agent.Reserve {
+	var sum agent.Reserve
+	for _, fn := range h.reserves {
+		r := fn()
+		sum.ModelCalls += r.ModelCalls
+		sum.ToolCalls += r.ToolCalls
+		sum.Tokens += r.Tokens
+	}
+	return sum
+}
+
+type hookedModel struct {
+	agent.Model
+	hooks *turnHooks
+}
+
+func (m hookedModel) Complete(ctx context.Context, r agent.Request) (agent.Response, error) {
+	return m.Model.Complete(ctx, m.hooks.beforeModel(r))
+}
+
+type hookedStream struct {
+	hookedModel
+	stream agent.StreamingModel
+}
+
+func (m hookedStream) Stream(ctx context.Context, r agent.Request, emit func(agent.Chunk)) (agent.Response, error) {
+	return m.stream.Stream(ctx, m.hooks.beforeModel(r), emit)
+}
+
+func (h *turnHooks) wrap(model agent.Model) agent.Model {
+	wrapped := hookedModel{Model: model, hooks: h}
+	if stream, ok := model.(agent.StreamingModel); ok {
+		return hookedStream{hookedModel: wrapped, stream: stream}
+	}
+	return wrapped
+}
+
+// Report usage, including nested verifier calls, without selecting a tool or
+// changing the runner's limits. The runner still owns hard enforcement.
+func (h *turnHooks) useBudget(tools []agent.Tool, limits agent.Limits) {
+	left := agent.Reserve{ModelCalls: limits.ModelCalls, ToolCalls: limits.ToolCalls, Tokens: limits.Tokens}
+	for i := range tools {
+		check := tools[i].Check
+		if check == nil {
+			continue
+		}
+		tools[i].Check = func(ctx context.Context, payload json.RawMessage, used agent.Result) agent.ToolCheck {
+			result := check(ctx, payload, used)
+			left.ModelCalls -= result.Usage.ModelCalls
+			left.ToolCalls -= result.Usage.ToolCalls
+			left.Tokens -= result.Usage.Tokens
+			return result
+		}
+	}
+	h.events = append(h.events, func(e agent.Event) {
+		switch e.Kind {
+		case agent.EventModel:
+			left.ModelCalls--
+			left.Tokens -= e.Tokens
+		case agent.EventTool:
+			left.ToolCalls--
+		}
+	})
+	h.before = append(h.before, func(r agent.Request) agent.Request {
+		if len(r.Messages) == 0 || r.Messages[0].Role != agent.RoleSystem {
+			return r
+		}
+		hint := fmt.Sprintf("\n含本次及复核的剩余上限（模型次数/工具次数/累计 token）%d/%d/%d。", left.ModelCalls, left.ToolCalls, left.Tokens)
+		if len(r.Tools) == 1 && r.Tools[0].Name == submitAnswer {
+			hint += "本次仅可提交，单独调用 submit_answer。"
+		}
+		r.Messages = slices.Clone(r.Messages)
+		r.Messages[0].Content += hint
+		return r
+	})
+	// Upper bound on the extra encoded message bytes at configured limits.
+	const budgetHintBytes = 192
+	h.reserves = append(h.reserves, func() agent.Reserve { return agent.Reserve{Tokens: budgetHintBytes} })
+}

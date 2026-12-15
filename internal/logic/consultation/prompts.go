@@ -3,6 +3,9 @@ package consultation
 import _ "embed"
 
 var (
+	//go:embed prompts/revision.md
+	revisionPrompt string
+
 	//go:embed prompts/memory.md
 	memoryPrompt string
 

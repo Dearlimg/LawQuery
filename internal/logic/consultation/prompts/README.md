@@ -5,7 +5,7 @@
 ## 复核与整稿修订
 
 - reviewPrompt.md 只接收当前问题、事项记录、待审段落与对应原文。一般性整理建议和条件式回答不要求先证明用户符合条件。具体法律效果仍需核对原文。
-- 主模型在同一轮里自行选择预审、补查、澄清和提交。answer.md 与 tools/submit.md 说明每次提交完整答复的要求。review_answer 仅反馈，submit_answer 通过复核才发布。修订按 issue_id 对应原事项，保留已确认信息并同步更新 note。拒答、缺口和追问等自由文本也须复核。
+- 主模型在同一轮里自行选择预审、补查、澄清和提交。启用复核时加载 revision.md。该文件与 tools/submit.md 说明每次提交完整答复的要求。review_answer 仅反馈，submit_answer 通过复核才发布。修订按 issue_id 对应原事项，保留已确认信息并同步更新 note。拒答、缺口和追问等自由文本也须复核。
 - 工具参数结构、快照校验、原文送达、引文定位、计算与预算由 Go 实现。不要用关键词改写问题、固定法条排名、补写法律结论或删除模型已核实的段落。
 - 从日志按 run_id 关联 consultation validation 和 consultation result。按 phase、validation_rule 查看复核原因，用 evidence_gap_count 统计终态缺口。不要记录用户原文或草稿。
 
@@ -13,4 +13,4 @@
 
 在仓库根目录运行 go test ./... 和 go vet ./...。TestMixedContractWithClarification 使用模拟模型检查混合草稿重答与记忆追问。配置真实模型后，可设置 LAWQUERY_FOLLOWUP_PROBE=1 并运行 go test -tags live ./internal/logic/consultation -run TestLiveSemanticContrast -count=1 检查语义对照。该测试会调用模型服务。
 
-完整多轮、程序对照及真实危险测试见[六轮回归](../../../../docs/superpowers/specs/2026-12-14-agent-feedback.md)。
+检索示例在 retrieval.md。新增工具须更新 contracts.go 中的参数约束和 corrections.go 中的正确示例。参数回归及真模型流程见[咨询扩展与实测](../../../../docs/superpowers/specs/2026-12-15-agent-extensions.md)。

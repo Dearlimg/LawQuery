@@ -39,7 +39,7 @@ func (s *runState) observeActivity(event agent.Event) {
 		s.beginActivity("model")
 	case agent.EventToolStart:
 		switch event.Tool {
-		case searchStatutes, getEvidence, calculateValues, "web_search", "signal_danger", "review_answer", submitAnswer:
+		case searchStatutes, getEvidence, calculateValues, "web_search", lookupStatute, listStatutes, "review_answer", submitAnswer:
 			s.beginActivity(event.Tool)
 		default:
 			s.beginActivity("tool")

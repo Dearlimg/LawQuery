@@ -7,29 +7,30 @@ import (
 	"net"
 
 	"LawQuery/internal/logic/agent"
-	"LawQuery/internal/status"
 	"LawQuery/pkg/officialweb"
 )
 
 const maxWebCalls = 2
 
 func (s *runState) webTool() agent.Tool {
-	schema, _ := json.Marshal(map[string]any{
-		"type": "object", "additionalProperties": false, "required": []string{"subject", "region"},
-		"properties": map[string]any{
-			"subject": map[string]any{"enum": officialweb.Topics},
-			"region":  map[string]any{"enum": officialweb.Regions},
-		},
-	})
-	return agent.Tool{Definition: agent.Definition{Name: "web_search",
-		Description: webDescription,
-		Parameters:  schema}, Run: s.webSearch, Replayable: true}
+	fields := schema{
+		"subject": choice("官方办事主题", officialweb.Topics...),
+		"region":  choice("适用地区，通用事项选全国", officialweb.Regions...),
+	}
+	return agent.Tool{
+		Definition: definition("web_search", webDescription, object(fields, "subject", "region")),
+		Run:        s.webSearch, Replayable: true,
+	}
 }
 
 func (s *runState) webSearch(ctx context.Context, args json.RawMessage) (json.RawMessage, error) {
 	var in struct{ Subject, Region string }
-	if json.Unmarshal(args, &in) != nil || s.webCalls >= maxWebCalls {
-		return nil, agent.Rejection{Code: status.InvalidArguments, Hint: "本轮联网次数已用完，按已有证据提交。"}
+	if json.Unmarshal(args, &in) != nil {
+		return nil, invalidParam("subject", "subject 和 region 应从可用选项中选取。")
+	}
+	if s.webCalls >= maxWebCalls {
+		s.describe("本轮联网次数已用完")
+		return json.Marshal(map[string]string{"status": "unavailable", "hint": "本轮联网次数已用完。"})
 	}
 	s.webCalls++
 	step := s.currentActivity()

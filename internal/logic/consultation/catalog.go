@@ -1,0 +1,54 @@
+package consultation
+
+import (
+	"context"
+	"encoding/json"
+
+	"LawQuery/internal/dao/corpus"
+	"LawQuery/internal/logic/agent"
+	"LawQuery/internal/status"
+)
+
+const listStatutes = "list_statutes"
+
+type statuteCatalog interface {
+	Catalog(context.Context, corpus.Snapshot, int) ([]corpus.Coverage, error)
+}
+
+func (s *runState) catalogTool(source statuteCatalog) agent.Tool {
+	params := object(schema{
+		"offset": schema{"type": "integer", "description": "首批省略，翻页传 next_offset", "minimum": 0, "maximum": 1000000},
+	})
+	return agent.Tool{
+		Definition: definition(listStatutes, "查看当前快照可检索的法名和收录条数，目录本身不能作依据。", params),
+		Replayable: true,
+		Run: func(ctx context.Context, raw json.RawMessage) (json.RawMessage, error) {
+			var in struct {
+				Offset int `json:"offset"`
+			}
+			if json.Unmarshal(raw, &in) != nil {
+				return nil, invalidParam("offset", "offset 请传非负整数。")
+			}
+			docs, err := source.Catalog(ctx, s.snapshot, in.Offset)
+			if err != nil {
+				return nil, agent.Rejection{Code: status.CorpusUnavailable}
+			}
+			page := map[string]any{"verified_on": s.snapshot.VerifiedOn}
+			next := in.Offset
+			page["statutes"] = []corpus.Coverage{}
+			for i := range docs[:min(len(docs), corpus.CatalogPageSize)] {
+				page["statutes"] = docs[:i+1]
+				data, _ := json.Marshal(page)
+				if len(data) > agent.MaxToolPayload-64 {
+					page["statutes"] = docs[:i]
+					break
+				}
+				next++
+			}
+			if next-in.Offset < len(docs) {
+				page["next_offset"] = next
+			}
+			return json.Marshal(page)
+		},
+	}
+}

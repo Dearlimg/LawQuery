@@ -33,16 +33,17 @@ type Result struct {
 	MemorySuggestion *MemorySuggestion       `json:"memory_suggestion,omitempty"`
 	Process          *Process                `json:"process,omitempty"`
 	WebReferences    []officialweb.Reference `json:"web_references,omitempty"`
-	SafetyNotice     string                  `json:"safety_notice,omitempty"`
-	RunID            string                  `json:"run_id"`
-	ConversationID   string                  `json:"conversation_id"`
-	Route            Route                   `json:"route"`
-	Status           status.Code             `json:"status"`
-	StopReason       status.Code             `json:"stop_reason,omitempty"`
-	VerifiedOn       *string                 `json:"verified_on"`
-	SnapshotID       *string                 `json:"corpus_release_id"`
-	Issues           []Issue                 `json:"issues"`
-	Citations        []corpus.Citation       `json:"citations"`
+	// SafetyNotice is retained only for replay of older results.
+	SafetyNotice   string            `json:"safety_notice,omitempty"`
+	RunID          string            `json:"run_id"`
+	ConversationID string            `json:"conversation_id"`
+	Route          Route             `json:"route"`
+	Status         status.Code       `json:"status"`
+	StopReason     status.Code       `json:"stop_reason,omitempty"`
+	VerifiedOn     *string           `json:"verified_on"`
+	SnapshotID     *string           `json:"corpus_release_id"`
+	Issues         []Issue           `json:"issues"`
+	Citations      []corpus.Citation `json:"citations"`
 }
 
 func (r Result) AsCancelled() Result {
@@ -179,15 +180,6 @@ func (s *Service) run(ctx context.Context, input Input, history []Turn, progress
 	question, prior := input.Message, history
 	matter := buildMatter(question, prior)
 
-	warn := func() {
-		if result.SafetyNotice != "" {
-			return
-		}
-		result.SafetyNotice = "如果正面临危险，请先到安全地点并拨打 110。受伤请及时就医，紧急情况拨打 120。"
-		if emit != nil && emit.Enabled() {
-			emit.Status("safety", result.SafetyNotice, StateRunning)
-		}
-	}
 	ctx, cancel := context.WithTimeout(ctx, s.limits.Timeout)
 	defer cancel()
 	if input.Mode == RouteAgent && s.model == nil {
@@ -229,9 +221,8 @@ func (s *Service) run(ctx context.Context, input Input, history []Turn, progress
 			result.Process = &state.process
 		}
 	}()
-	state.warn = warn
 	state.audit = &validationAudit{logger: s.logger, runID: result.RunID, phase: "draft"}
-	defer func() { state.audit.finish(result.Issues, len(result.Citations)) }()
+	defer func() { state.audit.finish(result, len(state.byID)) }()
 	state.question = question
 	state.signedIn = prepared.SignedIn
 
@@ -239,7 +230,17 @@ func (s *Service) run(ctx context.Context, input Input, history []Turn, progress
 	if s.reviewEnabled {
 		state.feedback = &answerFeedback{service: s, state: state, matter: matter, denied: map[string]judgment{}}
 	}
-	runner, err := agent.New(s.model, state.tools(), s.limits)
+	calculationFacts := currentCalculationFacts(question)
+	for _, fact := range calculationFacts {
+		state.mathFacts[fact.ID] = fact
+	}
+	tools := state.tools()
+	runCtx, stop := context.WithCancel(ctx)
+	defer stop()
+	hooks := &turnHooks{}
+	hooks.useCorrections(tools, stop)
+	hooks.useBudget(tools, s.limits)
+	runner, err := agent.New(hooks.wrap(s.model), tools, s.limits)
 	if err != nil {
 		if s.logger != nil {
 			s.logger.Error("invalid agent configuration", "run_id", result.RunID, "error_type", "tool_schema")
@@ -262,19 +263,20 @@ func (s *Service) run(ctx context.Context, input Input, history []Turn, progress
 	}
 
 	stage := ProgressSearching
-	calculationFacts := currentCalculationFacts(question)
 	turn := modelTurn(question, prior, prepared.Facts, calculationFacts)
 	matter.bind(&turn)
 	if prepared.SignedIn {
 		bindPreferences(&turn, prepared.Preferences)
 	}
 	if state.feedback != nil {
-		turn.Reserve = state.feedback.reserve
+		turn.System[0].Content += "\n" + revisionPrompt
+		hooks.reserves = append(hooks.reserves, state.feedback.reserve)
 	}
-	for _, fact := range calculationFacts {
-		state.mathFacts[fact.ID] = fact
-	}
-	observeFn := func(event agent.Event) {
+	turn.Reserve = hooks.reserve
+	hooks.events = append(hooks.events, func(event agent.Event) {
+		if event.Kind == agent.EventFinish && hooks.reason != "" && ctx.Err() == nil {
+			event.Code = hooks.reason
+		}
 		logEvent(event)
 		state.observeActivity(event)
 		if bridge != nil {
@@ -284,20 +286,24 @@ func (s *Service) run(ctx context.Context, input Input, history []Turn, progress
 			return
 		}
 		switch {
-		case event.Tool == searchStatutes && stage == ProgressSearching:
+		case (event.Tool == searchStatutes || event.Tool == lookupStatute) && stage == ProgressSearching:
 			stage = ProgressChecking
 			emitStatus(stage)
 		case event.Tool == getEvidence && stage != ProgressDrafting:
 			stage = ProgressDrafting
 			emitStatus(stage)
 		}
-	}
+	})
 	var onChunk func(agent.Chunk)
 	if bridge != nil {
 		onChunk = bridge.onChunk
 	}
-	run := runner.RunTurn(ctx, turn, observeFn, onChunk)
+	run := runner.RunTurn(runCtx, turn, hooks.observe, onChunk)
 	tokens = run.Tokens
+	if (hooks.reason == status.ToolCorrectionLimit || run.StopReason == status.ToolCorrectionLimit) && ctx.Err() == nil {
+		result.StopReason = status.ToolCorrectionLimit
+		return issue(result, status.NeedsReview, "工具参数多次校验失败，本轮已停止。请交由人工核对。"), status.OK
+	}
 	result.StopReason = run.StopReason
 	if run.StopReason != status.UserCancelled {
 		result.WebReferences = state.links

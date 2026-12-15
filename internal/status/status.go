@@ -29,6 +29,7 @@ const (
 	CorpusUnavailable   Code = "corpus_unavailable"
 	ConsultationTimeout Code = "consultation_timeout"
 
+	Guidance             Code = "guidance"
 	Answered             Code = "answered"
 	NeedsClarification   Code = "needs_clarification"
 	OutOfScope           Code = "out_of_scope"
@@ -48,6 +49,7 @@ const (
 	ModelError          Code = "model_error"
 	InvalidModelOutput  Code = "invalid_model_output"
 	TerminalMustBeAlone Code = "terminal_must_be_alone"
+	ToolCorrectionLimit Code = "tool_correction_limit"
 	TerminalRejected    Code = "terminal_rejected"
 	UnknownTool         Code = "unknown_tool"
 	InvalidArguments    Code = "invalid_arguments"

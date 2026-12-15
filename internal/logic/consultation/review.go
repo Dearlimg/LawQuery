@@ -3,7 +3,6 @@ package consultation
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"slices"
 	"strings"
 
@@ -21,19 +20,21 @@ const (
 )
 
 type reviewClaim struct {
-	Question bool     `json:"clarification,omitempty"`
+	Question bool     `json:"uncited,omitempty"`
 	Index    int      `json:"index"`
 	Text     string   `json:"text"`
 	IDs      []string `json:"citation_ids"`
 }
 
 type reviewInput struct {
-	audit    *validationAudit
-	Feedback []string             `json:"validation_failures,omitempty"`
-	Question string               `json:"question"`
-	Matter   matterState          `json:"matter"`
-	Claims   []reviewClaim        `json:"claims"`
-	Statutes map[string]candidate `json:"statutes"`
+	Indices    []int       `json:"expected_indices"`
+	Correction *correction `json:"parameter_error,omitempty"`
+	audit      *validationAudit
+	Feedback   []string             `json:"validation_failures,omitempty"`
+	Question   string               `json:"question"`
+	Matter     matterState          `json:"matter"`
+	Claims     []reviewClaim        `json:"claims"`
+	Statutes   map[string]candidate `json:"statutes"`
 }
 
 type passageQuote struct {
@@ -54,17 +55,8 @@ type judgments struct {
 }
 
 func reviewTool() agent.Tool {
-	schema := fmt.Sprintf(`{"type":"object","additionalProperties":false,"required":["checks"],"properties":{
-        "checks":{"type":"array","minItems":1,"maxItems":%d,"items":{
-        "type":"object","additionalProperties":false,"required":["index","verdict","quotes","facts"],"properties":{
-        "index":{"type":"integer","minimum":0,"maximum":%d},
-        "reason":{"type":"string","maxLength":180},"verdict":{"enum":["question","rule","applied","missing_fact","missing_condition","wrong_scope","unsupported","unrelated","mixed"]},
-        "quotes":{"type":"array","maxItems":%d,"items":{"type":"object","additionalProperties":false,
-            "required":["id","quote"],"properties":{"id":{"type":"string"},"quote":{"type":"string","minLength":2}}}},
-        "facts":{"type":"array","items":{"type":"string","minLength":2}}
-        }}}}}`, maxIssues, maxIssues-1, maxCitations)
 	return agent.Tool{
-		Definition: agent.Definition{Name: "review_issues", Description: reviewDescription, Parameters: json.RawMessage(schema)},
+		Definition: definition("review_issues", reviewDescription, reviewSchema()),
 		Terminal:   true,
 		Run:        func(_ context.Context, raw json.RawMessage) (json.RawMessage, error) { return raw, nil },
 	}
@@ -215,8 +207,10 @@ func (in reviewInput) fit(limits agent.Limits, tool agent.Definition) (agent.Tur
 		}
 		batch := in
 		batch.Claims = append(sent, claim)
+		batch.Indices = make([]int, 0, len(batch.Claims))
 		batch.Statutes = make(map[string]candidate)
 		for _, c := range batch.Claims {
+			batch.Indices = append(batch.Indices, c.Index)
 			for _, id := range c.IDs {
 				batch.Statutes[id] = in.Statutes[id]
 			}
@@ -277,7 +271,7 @@ func (s *Service) review(
 	// Limit retries per claim. A later batch deserves the same chance
 	// to correct an invalid anchor as the first one.
 	attempted := map[int]bool{}
-	retriedBatch := false
+	corrections := 0
 	for pass := 0; len(input.Claims) > 0; pass++ {
 		limits := s.limits
 		if draft.ModelCalls+total.ModelCalls >= limits.ModelCalls {
@@ -306,7 +300,16 @@ func (s *Service) review(
 			total.StopReason = status.InvalidModelOutput
 			break
 		}
-		run := runner.RunTurn(ctx, turn, observe, nil)
+		input.Correction = nil
+		run := runner.RunTurn(ctx, turn, func(e agent.Event) {
+			if observe != nil {
+				observe(e)
+			}
+			if e.Kind == agent.EventTool && e.Code == status.InvalidArguments {
+				c := parameterError(e, tool.Definition.Parameters)
+				input.Correction = &c
+			}
+		}, nil)
 		if run.StopReason == status.TerminalRejected {
 			run.StopReason = status.InvalidModelOutput
 		}
@@ -317,9 +320,13 @@ func (s *Service) review(
 		if run.StopReason == status.Completed && json.Unmarshal(run.Answer, &batch) != nil {
 			run.StopReason = status.InvalidModelOutput
 		}
-		if run.StopReason == status.InvalidModelOutput && len(sent) > 1 && !retriedBatch {
-			// No usable verdict was returned. Retry the protocol once within the same budget.
-			retriedBatch = true
+		if run.StopReason == status.InvalidModelOutput && input.Correction != nil && corrections >= maxCorrections {
+			total.StopReason = status.ToolCorrectionLimit
+			return checked, total
+		}
+		if run.StopReason == status.InvalidModelOutput && (input.Correction != nil || len(sent) > 1) && corrections < maxCorrections {
+			// No usable verdict was returned. Retry within the correction cap and remaining budget.
+			corrections++
 			input.Feedback = append(slices.Clone(input.Feedback), "invalid_review_format")
 			total.StopReason = run.StopReason
 			continue
@@ -331,6 +338,7 @@ func (s *Service) review(
 			break
 		}
 		total.StopReason = status.Completed
+		corrections = 0
 		retry := input.collect(sent, batch, &checked)
 		// Give unsent claims priority over malformed checks. Never reuse a
 		// verdict from a batch that did not contain the corresponding claim.

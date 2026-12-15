@@ -3,7 +3,6 @@ package consultation
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -33,7 +32,6 @@ type runState struct {
 	audit    *validationAudit
 	feedback *answerFeedback
 
-	warn         func()
 	partial      []Issue
 	web          *officialweb.Client
 	links        []officialweb.Reference
@@ -65,71 +63,22 @@ func newRunState(source Corpus, snapshot corpus.Snapshot, emit ...*Emitter) *run
 }
 
 func (s *runState) tools() []agent.Tool {
-	var memoryProperty string
-	if s.signedIn {
-		memoryProperty = fmt.Sprintf(`"memory_suggestion":{"type":"object","additionalProperties":false,
-			"required":["scope","kind","quote"],"properties":{"scope":{"enum":["account","conversation"]},
-			"kind":{"enum":["language","tone","detail","structure","fact"]},
-			"quote":{"type":"string","maxLength":%d}}},`, MaxPreferenceRunes)
-	}
 	tools := []agent.Tool{
 		{
-			Definition: agent.Definition{
-				Name:        searchStatutes,
-				Description: searchDescription,
-				Parameters: json.RawMessage(fmt.Sprintf(
-					`{"type":"object","properties":{"query":{"type":"string","minLength":1,"maxLength":%d},"applicable_date":{"type":"string","format":"date","description":"有确切事实时给出 YYYY-MM-DD"}},"required":["query"],"additionalProperties":false}`,
-					maxSearchRunes,
-				)),
-			},
-			Run:        s.search,
-			OnSuccess:  s.markExcerpts,
-			Replayable: true,
-			Compact:    compactSources,
+			Definition: definition(searchStatutes, searchDescription, searchSchema()),
+			Run:        s.search, OnSuccess: s.markExcerpts, Replayable: true, Compact: compactSources,
 		},
 		{
-			Definition: agent.Definition{
-				Name: getEvidence, Description: readDescription,
-				Parameters: json.RawMessage(fmt.Sprintf(
-					`{"type":"object","properties":{"id":{"type":"string","minLength":1},"ids":{"type":"array","minItems":1,"maxItems":%d,"items":{"type":"string"},"uniqueItems":true}},"additionalProperties":false}`, maxCitations,
-				)),
-			},
-			Run:       s.get,
-			OnSuccess: s.markRead,
-			Compact:   compactSources,
+			Definition: definition(lookupStatute, "按法规名和条号精查本轮快照，未命中不代表条文不存在。", lookupSchema()),
+			Run:        s.lookupStatute, OnSuccess: s.markExcerpts, Replayable: true, Compact: compactSources,
 		},
 		{
-			Definition: agent.Definition{
-				Name:        calculateValues,
-				Description: calculateDescription,
-				Parameters: json.RawMessage(fmt.Sprintf(`{
-					"type":"object","additionalProperties":false,"required":["issue_id","operation","fact_ids"],
-					"properties":{"issue_id":{"type":"string","minLength":1,"maxLength":%d},
-						"confirmed_cny":{"type":"boolean"},"operation":{"enum":[%q,%q]},"fact_ids":{"type":"array","minItems":2,"maxItems":%d,
-						"uniqueItems":true,"items":{"type":"string"}}}}`,
-					maxIssueIDRunes, calendarDays, sumAmounts, maxMathFacts)),
-			},
-			Run: s.calculate,
+			Definition: definition(getEvidence, readDescription, readSchema()),
+			Run:        s.get, OnSuccess: s.markRead, Compact: compactSources,
 		},
 		{
-			Definition: agent.Definition{
-				Name: submitAnswer, Description: submitDescription,
-				Parameters: json.RawMessage(fmt.Sprintf(`{
-					"type":"object","additionalProperties":false,"required":["issues"],
-					"properties":{%s"note":{"type":"string","maxLength":180},"issues":{"type":"array","minItems":1,"maxItems":%d,"items":{
-						"type":"object","additionalProperties":false,"required":["status","text","citation_ids"],
-						"properties":{"topic":{"enum":["labor","injury","rental","contract","family","inheritance","property","personality","civil_general","tort"]},"status":{"enum":[%q,%q,%q,%q,%q]},
-							"text":{"type":"string","maxLength":%d},
-                            "gap":{"enum":["other_costs","inspection_fee","court_fee","legal_aid","materials","trial_time","duration","location","procedure","law"]},
-							"citation_ids":{"type":"array","maxItems":%d,"uniqueItems":true,"items":{"type":"string"}},
-							"issue_id":{"type":"string","minLength":1,"maxLength":%d},
-							"calculation_ids":{"type":"array","maxItems":%d,"uniqueItems":true,"items":{"type":"string"}}}
-					}}}
-				}`, memoryProperty, maxIssues, status.Answered, status.NeedsClarification, status.NeedsReview,
-					status.OutOfScope, status.InsufficientEvidence, maxIssueRunes, maxCitations,
-					maxIssueIDRunes, maxCalculations)),
-			},
-			Run: s.submit, Terminal: true,
+			Definition: definition(submitAnswer, submitDescription, answerSchema(s.signedIn, s.feedback != nil)),
+			Run:        s.submit, Terminal: true,
 		},
 	}
 	if s.feedback != nil {
@@ -145,26 +94,13 @@ func (s *runState) tools() []agent.Tool {
 		}
 		tools = append(tools, preview)
 	}
-	if s.warn != nil {
+	if source, ok := s.source.(statuteCatalog); ok {
+		tools = append(tools, s.catalogTool(source))
+	}
+	if len(s.mathFacts) >= 2 {
 		tools = append(tools, agent.Tool{
-			Definition: agent.Definition{
-				Name:        "signal_danger",
-				Description: "确认当前现实危险时立即提示避险。quote 逐字摘取本轮明确报告现实危险或升级的完整原话，保留条件词。仅设想、回顾或不确定时不调用，在正文给条件式建议。",
-				Parameters:  json.RawMessage(`{"type":"object","additionalProperties":false,"required":["quote","assessment"],"properties":{"quote":{"type":"string","minLength":2},"assessment":{"enum":["ongoing","hypothetical","uncertain","resolved"]}}}`),
-			},
-			Run: func(_ context.Context, raw json.RawMessage) (json.RawMessage, error) {
-				var input struct{ Quote, Assessment string }
-				if json.Unmarshal(raw, &input) != nil || !strings.Contains(s.question, input.Quote) {
-					return nil, agent.Rejection{Code: status.InvalidArguments}
-				}
-				if input.Assessment != "ongoing" {
-					s.describe("未触发安全提示")
-					return json.RawMessage(`{"shown":false}`), nil
-				}
-				s.warn()
-				s.describe("已显示安全提示")
-				return json.RawMessage(`{"shown":true}`), nil
-			},
+			Definition: definition(calculateValues, calculateDescription, calculationSchema()),
+			Run:        s.calculate,
 		})
 	}
 	if s.web != nil {
@@ -192,10 +128,39 @@ func (s *runState) search(ctx context.Context, args json.RawMessage) (json.RawMe
 		return nil, agent.Rejection{Code: status.InvalidArguments}
 	}
 	keyword := strings.TrimSpace(redact(input.Query))
-	if !validText(keyword, maxSearchRunes) || !validDate(input.ApplicableDate) {
+	if !validDate(input.ApplicableDate) {
+		return nil, invalidParam("applicable_date", "applicable_date 应为真实日期 YYYY-MM-DD。")
+	}
+	if !validText(keyword, maxSearchRunes) {
 		return nil, agent.Rejection{Code: status.InvalidArguments}
 	}
-	queryKey := input.ApplicableDate + "\n" + keyword
+	return s.find(ctx, corpus.Query{Keyword: keyword, ApplicableDate: input.ApplicableDate})
+}
+
+func (s *runState) lookupStatute(ctx context.Context, args json.RawMessage) (json.RawMessage, error) {
+	var input struct {
+		Name    string `json:"name"`
+		Article string `json:"article"`
+		Date    string `json:"applicable_date"`
+	}
+	if json.Unmarshal(args, &input) != nil || !validDate(input.Date) {
+		return nil, invalidParam("applicable_date", "applicable_date 必须是有效日期。")
+	}
+	if !corpus.ValidArticle(input.Article) {
+		return nil, invalidParam("article", "article 请用第十二条或 12。")
+	}
+	return s.find(ctx, corpus.Query{
+		StatuteName: strings.TrimSpace(input.Name), Article: input.Article, ApplicableDate: input.Date,
+	})
+}
+
+func (s *runState) find(ctx context.Context, query corpus.Query) (json.RawMessage, error) {
+	keyword := query.Keyword
+	if query.StatuteName != "" {
+		keyword = redact(query.StatuteName + " " + query.Article)
+	}
+	key, _ := json.Marshal([]string{query.Keyword, query.StatuteName, query.Article, query.ApplicableDate})
+	queryKey := string(key)
 	started := time.Now()
 	queryID := ""
 	if s.emit != nil && s.emit.Enabled() {
@@ -206,9 +171,7 @@ func (s *runState) search(ctx context.Context, args json.RawMessage) (json.RawMe
 	matches, exists := s.byQuery[queryKey]
 	if !exists && s.snapshot.ID != "" {
 
-		found, err := s.source.Find(ctx, s.snapshot, corpus.Query{
-			Keyword: keyword, ApplicableDate: input.ApplicableDate,
-		})
+		found, err := s.source.Find(ctx, s.snapshot, query)
 		if err != nil {
 			return nil, agent.Rejection{Code: status.CorpusUnavailable}
 		}
@@ -266,6 +229,9 @@ func (s *runState) get(_ context.Context, args json.RawMessage) (json.RawMessage
 	}
 	if err := json.Unmarshal(args, &input); err != nil {
 		return nil, agent.Rejection{Code: status.InvalidArguments}
+	}
+	if (input.ID == "") == (len(input.IDs) == 0) {
+		return nil, invalidParam("id", "id 与 ids 必须且只能选一个。")
 	}
 	if len(input.IDs) > 0 {
 		if input.ID != "" || len(input.IDs) > maxCitations {
@@ -327,33 +293,39 @@ type submittedAnswer struct {
 	Issues           []Issue           `json:"issues"`
 }
 
-func (s *runState) citationProblem(item Issue) string {
+func (s *runState) citationProblems(index int, item Issue) []string {
+	path := "issues[" + strconv.Itoa(index) + "].citation_ids"
+	problems := []string{}
 	hasStatute := false
-	for _, id := range item.CitationIDs {
-		if !s.read[id] {
-			return "引用未读或不存在。"
+	for i, id := range item.CitationIDs {
+		key := path + "[" + strconv.Itoa(i) + "]"
+		doc, exists := s.byID[id]
+		switch {
+		case !exists:
+			problems = append(problems, key+" 未读，不在本轮候选中")
+		case !s.read[id]:
+			problems = append(problems, key+" 尚未读取原文")
+		case doc.DocumentType == corpus.DocumentStatute:
+			hasStatute = true
 		}
-		hasStatute = hasStatute || s.byID[id].DocumentType == corpus.DocumentStatute
 	}
-	if !hasStatute {
-		return "answered 需要直接相关的已读法条。"
+	if !hasStatute && len(problems) == 0 {
+		problems = append(problems, path+" 缺少已读法条")
 	}
-	return ""
+	return problems
 }
 
-func (s *runState) correction(problem string) agent.Rejection {
+func (s *runState) correction(problems []string) agent.Rejection {
 	ids := []string{}
 	for _, id := range s.order {
-		doc := s.byID[id]
-		if s.read[id] && doc.DocumentType == corpus.DocumentStatute {
-			ids = append(ids, doc.Topic+"/"+id)
+		if s.read[id] && s.byID[id].DocumentType == corpus.DocumentStatute {
+			ids = append(ids, s.byID[id].Topic+"/"+id)
 		}
 	}
-	hint := problem + "仅用直接支持结论的已读法条，缺依据的争点填 insufficient_evidence。"
-	if len(ids) > 0 {
-		hint += "请直接重新提交。已读 topic/id：" + strings.Join(ids, "、")
-	} else {
-		hint += "请先用 get_evidence 读取相关候选。"
+	hint := strings.Join(problems, "。") + "。已读法条 topic/id（只传斜线后的 ID）：" + strings.Join(ids, "、") + "。"
+	hint += "可补查或用 get_evidence 读取候选。缺依据的法律判断用 insufficient_evidence。"
+	if s.feedback != nil {
+		hint += "纯行动建议可用 guidance 和空引用。保留原编号并提交整稿。"
 	}
 	return agent.Rejection{Code: status.InvalidCitation, Hint: hint}
 }
@@ -380,7 +352,7 @@ func (s *runState) prepareAnswer(args json.RawMessage, final bool) (json.RawMess
 		s.partial = []Issue{}
 	}
 
-	var problem string
+	problems := []string{}
 	answer := submittedAnswer{
 		MemorySuggestion: input.MemorySuggestion,
 		Note:             shortReport(input.Note),
@@ -394,7 +366,7 @@ func (s *runState) prepareAnswer(args json.RawMessage, final bool) (json.RawMess
 			id = "p" + strconv.Itoa(i+1)
 		}
 		if seen[id] {
-			return nil, agent.Rejection{Code: status.InvalidArguments, Hint: "issue_id 必须各不相同。"}
+			return nil, invalidParam("issues[].issue_id", "issue_id 必须各不相同。")
 		}
 		ids[i] = id
 		seen[id] = true
@@ -407,7 +379,7 @@ func (s *runState) prepareAnswer(args json.RawMessage, final bool) (json.RawMess
 			}
 		}
 		if len(omitted) > 0 {
-			return nil, agent.Rejection{Code: status.InvalidArguments, Hint: "缺少事项 " + strings.Join(omitted, "、") + "。请保留原编号，提交含通过项和明确缺口的完整答复。"}
+			return nil, invalidParam("issues[].issue_id", "issue_id 缺少事项 "+strings.Join(omitted, "、")+"。请保留原编号，提交含通过项和明确缺口的完整答复。")
 		}
 	}
 	for index, submitted := range input.Issues {
@@ -421,9 +393,9 @@ func (s *runState) prepareAnswer(args json.RawMessage, final bool) (json.RawMess
 		item.Text = redact(strings.TrimSpace(item.Text))
 		switch item.Status {
 		case status.Answered:
-			if reason := s.citationProblem(item); reason != "" {
+			if faults := s.citationProblems(index, item); len(faults) > 0 {
 				s.audit.record(index, "citation_invalid", 0)
-				problem = reason
+				problems = append(problems, faults...)
 				answer.Issues = append(answer.Issues, Issue{
 					notice: true, Topic: item.Topic, Status: status.InsufficientEvidence, CitationIDs: []string{},
 					Text: "这一部分的引用未通过核对，暂时无法确认。",
@@ -431,11 +403,14 @@ func (s *runState) prepareAnswer(args json.RawMessage, final bool) (json.RawMess
 				continue
 			}
 			if !validText(item.Text, maxIssueRunes) {
-				return nil, agent.Rejection{Code: status.InvalidArguments}
+				return nil, invalidParam("issues[].text", "text 请提供非空段落正文。")
 			}
-		case status.NeedsClarification, status.OutOfScope:
+		case status.NeedsClarification, status.OutOfScope, status.Guidance:
+			if item.Status == status.Guidance && s.feedback == nil {
+				return nil, invalidParam("issues[].status", "guidance 需要复核工具。")
+			}
 			if !validText(item.Text, maxIssueRunes) {
-				return nil, agent.Rejection{Code: status.InvalidArguments}
+				return nil, invalidParam("issues[].text", "text 请提供非空段落正文。")
 			}
 		case status.NeedsReview, status.InsufficientEvidence:
 			if item.Text == "" || s.feedback == nil {
@@ -445,7 +420,7 @@ func (s *runState) prepareAnswer(args json.RawMessage, final bool) (json.RawMess
 					item.Text = uncheckedNotice
 				}
 			} else if !validText(item.Text, maxIssueRunes) {
-				return nil, agent.Rejection{Code: status.InvalidArguments}
+				return nil, invalidParam("issues[].text", "text 请提供非空段落正文。")
 			}
 		default:
 			return nil, agent.Rejection{Code: status.InvalidArguments}
@@ -453,7 +428,7 @@ func (s *runState) prepareAnswer(args json.RawMessage, final bool) (json.RawMess
 		for _, id := range submitted.CalculationIDs {
 			computed, exists := s.calculations[id]
 			if !exists || computed.IssueID != submitted.IssueID || item.Status != status.Answered {
-				return nil, agent.Rejection{Code: status.InvalidArguments}
+				return nil, invalidParam("issues[].calculation_ids", "calculation_ids 仅用本事项已返回的计算编号。")
 			}
 			item.Text += "\n\n" + computed.display()
 		}
@@ -462,14 +437,11 @@ func (s *runState) prepareAnswer(args json.RawMessage, final bool) (json.RawMess
 	if s.feedback != nil {
 		s.feedback.required = ids
 	}
-	if problem != "" {
-		if s.feedback != nil {
-			problem += "请按原编号完整提交：" + strings.Join(ids, "、") + "。"
-		}
+	if len(problems) > 0 {
 		if final && slices.ContainsFunc(answer.Issues, reviewable) {
 			s.partial = answer.Issues
 		}
-		return nil, s.correction(problem)
+		return nil, s.correction(problems)
 	}
 	if s.feedback != nil {
 		s.feedback.pending = answer.Issues

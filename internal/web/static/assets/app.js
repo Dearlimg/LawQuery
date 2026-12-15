@@ -49,6 +49,7 @@ const examples = {
 
 const issueLabels = new Map(Object.entries({
   answered: '解答',
+  guidance: '行动建议',
   source_lookup: '法条原文',
   needs_clarification: '需要补充信息',
   out_of_scope: '超出咨询范围',
@@ -431,7 +432,7 @@ function issueBody(text) {
 function renderIssue(issue) {
   const item = element('section', 'issue');
   item.dataset.status = issue.status || '';
-  if (issue.status && !['answered', 'source_lookup', 'needs_clarification'].includes(issue.status)) {
+  if (issue.status && !['answered', 'guidance', 'source_lookup', 'needs_clarification'].includes(issue.status)) {
     const label = issueLabels.get(issue.status) || '处理结果';
     item.append(element('h3', 'issue-title', label));
   }
@@ -493,7 +494,7 @@ function renderResult(turn, result, process) {
   // Live completion and replay share the Agent's paragraph and citation order.
   const cited = new Set();
   for (const issue of issues) {
-    if (!issue.text || !['answered', 'needs_clarification', 'out_of_scope', 'insufficient_evidence', 'needs_review'].includes(issue.status)) {
+    if (!issue.text || !['answered', 'guidance', 'needs_clarification', 'out_of_scope', 'insufficient_evidence', 'needs_review'].includes(issue.status)) {
       body.append(renderIssue(issue));
       continue;
     }
@@ -638,7 +639,7 @@ class StreamView {
         this.process.update(step);
         if (step?.state === 'running') {
           const action = activityTypes.get(step.kind)?.[2] || '正在调用工具';
-          const phase = ['search_statutes', 'web_search'].includes(step.kind) ? 'searching' : 'checking';
+          const phase = ['search_statutes', 'lookup_statute', 'list_statutes', 'web_search'].includes(step.kind) ? 'searching' : 'checking';
           renderProgress(this.turn, step.summary || action, phase);
         }
         break;

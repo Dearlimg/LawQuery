@@ -141,3 +141,6 @@ func removeSpace(s string) string {
 func (c Citation) MatchesArticle(label string) bool {
 	return c.DocumentType == DocumentStatute && c.Article != "" && articleKey(label) == c.Article
 }
+
+// ValidArticle checks a locator using the same normalization as exact lookup.
+func ValidArticle(label string) bool { return articleKey(label) != "" }

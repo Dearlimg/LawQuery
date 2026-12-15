@@ -13,9 +13,6 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
-
-	"LawQuery/internal/logic/agent"
-	"LawQuery/internal/status"
 )
 
 const (
@@ -164,7 +161,7 @@ func (s *runState) calculate(_ context.Context, args json.RawMessage) (json.RawM
 		Operation    string   `json:"operation"`
 		FactIDs      []string `json:"fact_ids"`
 	}
-	invalid := agent.Rejection{Code: status.InvalidArguments}
+	invalid := invalidParam("fact_ids", "fact_ids 请按顺序选择本轮不同的同类数字，日期仅选起止两个，金额不得溢出。")
 	if err := json.Unmarshal(args, &input); err != nil {
 		return nil, invalid
 	}
@@ -201,7 +198,7 @@ func (s *runState) calculate(_ context.Context, args json.RawMessage) (json.RawM
 		result.Method = "Asia/Shanghai 民用日期，计入起始日，结束日不计入"
 	case sumAmounts:
 		if !input.ConfirmedCNY {
-			return nil, invalid
+			return nil, invalidParam("confirmed_cny", "confirmed_cny 仅在确定均为人民币时传 true。")
 		}
 		var sum, next big.Int
 		for _, fact := range result.Inputs {

@@ -159,6 +159,14 @@ func TestCalculationRejectsInvalidInputsAndHandlesDateRange(t *testing.T) {
 					if len(facts) != tt.facts {
 						t.Fatalf("facts = %+v, expected %d", facts, tt.facts)
 					}
+					if len(facts) < 2 {
+						for _, tool := range req.Tools {
+							if tool.Name == calculateValues {
+								t.Fatal("advertised unusable calculation")
+							}
+						}
+						return invoke("finish", submitAnswer, `{"issues":[{"status":"needs_clarification","text":"请核对日期及金额。","citation_ids":[]}]}`), nil
+					}
 					ids := make([]string, 0, len(facts))
 					for _, fact := range facts {
 						ids = append(ids, fact.ID)
@@ -168,8 +176,6 @@ func TestCalculationRejectsInvalidInputsAndHandlesDateRange(t *testing.T) {
 						ids[1] = "invented"
 					case tt.duplicate:
 						ids[1] = ids[0]
-					case len(ids) == 0:
-						ids = []string{"invented", "also-invented"}
 					}
 					encoded, _ := json.Marshal(ids)
 					return invoke("test", "calculate_values", fmt.Sprintf(`{
@@ -188,7 +194,11 @@ func TestCalculationRejectsInvalidInputsAndHandlesDateRange(t *testing.T) {
 			})
 			service := New(model, &corpusFixture{}, agent.DefaultLimits(), nil)
 			_, code := service.Run(t.Context(), Input{Message: tt.message}, nil)
-			if code != status.OK || calls != 2 {
+			expectedCalls := 2
+			if tt.facts < 2 {
+				expectedCalls = 1
+			}
+			if code != status.OK || calls != expectedCalls {
 				t.Fatalf("unexpected consultation outcome: %s, %d model calls", code, calls)
 			}
 		})
