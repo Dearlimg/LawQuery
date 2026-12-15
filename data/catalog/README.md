@@ -50,3 +50,26 @@ py -X utf8 data/catalog/verify.py tmp/catalog-1212
 go run ./cmd/lawqueryctl corpus validate --file data/corpus/candidates/mainland-expanded.jsonl --verified-on 2026-12-12
 py -X utf8 data/eval/check_retrieval.py aliyun 3
 ~~~
+
+## 2026-12-15 离线扩充
+
+[增量候选](../corpus/candidates/extension-2026-12-15.jsonl) 含 6 个版本、359 条。按类型、法源键、版本覆盖底稿中的 2 个节选版本，增加 4 个版本，合计 18 个版本、1,788 条。不要把增量文件单独发布为全量快照。
+
+| 法源 | 收录条数 | 选材说明 |
+|---|---:|---|
+| [治安管理处罚法](https://www.szns.gov.cn/nsnsgafj/gkmlpt/content/12/12854/post_12854926.html) | 144 | 2025 年修订本，按条与[北京交管](https://jtgl.beijing.gov.cn/jgj/jgxx/flfg/fl/744006073/index.html)和[运城公安](https://xxgk.yczf.gov.cn/xzf/ycgaj/fdzdgknr/fgwj_41994/202601/t20260105_2305142.shtml)文本交叉核对。第 11、53 条存在转载差异，保留深圳文本。 |
+| [工伤保险条例](https://fgk.chinatax.gov.cn/zcfgk/c100010/c5194427/content.html) | 67 | 2010 年修订本 |
+| [反家庭暴力法](https://www.spp.gov.cn/zdgz/201512/t20151228_109929.shtml) | 38 | 2015 年公布 |
+| [劳动保障监察条例](https://guangdong.chinatax.gov.cn/gdsw/zjfg/2026-05/26/content_daac28e31053441c81cb0790fdf65f70.shtml) | 36 | 2004 年公布 |
+| [劳动争议司法解释（一）](https://www.court.gov.cn/zixun/xiangqing/282121.html) | 53 | [解释（二）第 21 条](https://www.court.gov.cn/zixun/xiangqing/472691.html)废止了第 32 条第 1 款。当前按整条索引，本批跳过整个第 32 条，因而也缺少第 2 款。 |
+| [劳动争议司法解释（二）](https://www.court.gov.cn/zixun/xiangqing/472691.html) | 21 | 2025 年公布 |
+
+在仓库根运行以下命令，目标文件须为新路径。
+
+```powershell
+py -3 data/catalog/assemble.py tmp/candidate-20261215.jsonl
+go run ./cmd/lawqueryctl corpus validate --file tmp/candidate-20261215.jsonl --verified-on 2026-12-15
+go test ./internal/dao/corpus -run TestExtensionArticles
+```
+
+组装会检查全国目录中的标题、公布日、生效日、发布机关和重复版本。测试另查条号连续性和已知缺口。发布前还要审核正文、比对效力、生成向量、测试检索与回滚。上述命令不会更改数据库或切换在线快照。
