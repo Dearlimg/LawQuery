@@ -325,7 +325,7 @@ func (s *runState) correction(problems []string) agent.Rejection {
 	hint := strings.Join(problems, "。") + "。已读法条 topic/id（只传斜线后的 ID）：" + strings.Join(ids, "、") + "。"
 	hint += "可补查或用 get_evidence 读取候选。缺依据的法律判断用 insufficient_evidence。"
 	if s.feedback != nil {
-		hint += "纯行动建议可用 guidance 和空引用。保留原编号并提交整稿。"
+		hint += "不含法律主张的回顾、分析与建议可用 guidance 和空引用。保留原编号并提交整稿。"
 	}
 	return agent.Rejection{Code: status.InvalidCitation, Hint: hint}
 }

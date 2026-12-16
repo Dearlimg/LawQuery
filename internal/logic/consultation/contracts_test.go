@@ -383,6 +383,9 @@ func TestReviewReusesOnlyUnchangedCitedParagraph(t *testing.T) {
 		if calls == 2 && (len(batch.Claims) != 1 || batch.Claims[0].Index != 1) {
 			t.Error("reviewed unchanged law again")
 		}
+		if calls == 2 && batch.Reviewed[0] != "第一版" {
+			t.Error("reviewer lost the unchanged paragraph when assessing the revised answer")
+		}
 		if calls == 3 && len(batch.Claims) != 2 {
 			t.Error("changed law skipped")
 		}

@@ -65,3 +65,23 @@ func modelHistory(history []Turn) [][]agent.Message {
 	slices.Reverse(turns)
 	return turns
 }
+
+type reviewExchange struct {
+	User      string `json:"user"`
+	Assistant string `json:"assistant"`
+}
+
+// Only completed pairs supply discussion context. Exclude account preferences
+// and standalone facts, and never use the assistant's text as a factual anchor.
+func reviewHistory(groups [][]agent.Message) []reviewExchange {
+	history := make([]reviewExchange, 0, recentTurns)
+	for _, group := range groups {
+		if len(group) != 2 || group[1].Role != agent.RoleAssistant {
+			continue
+		}
+		history = append(history, reviewExchange{
+			User: shortReport(group[0].Content), Assistant: shortReport(group[1].Content),
+		})
+	}
+	return history
+}

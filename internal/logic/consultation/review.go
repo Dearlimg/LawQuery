@@ -27,14 +27,17 @@ type reviewClaim struct {
 }
 
 type reviewInput struct {
-	Indices    []int       `json:"expected_indices"`
-	Correction *correction `json:"parameter_error,omitempty"`
-	audit      *validationAudit
-	Feedback   []string             `json:"validation_failures,omitempty"`
-	Question   string               `json:"question"`
-	Matter     matterState          `json:"matter"`
-	Claims     []reviewClaim        `json:"claims"`
-	Statutes   map[string]candidate `json:"statutes"`
+	Recent         []reviewExchange `json:"recent_dialogue,omitempty"`
+	Reviewed       map[int]string   `json:"reviewed_paragraphs,omitempty"`
+	ParagraphCount int              `json:"paragraph_count,omitempty"`
+	Indices        []int            `json:"expected_indices"`
+	Correction     *correction      `json:"parameter_error,omitempty"`
+	audit          *validationAudit
+	Feedback       []string             `json:"validation_failures,omitempty"`
+	Question       string               `json:"question"`
+	Matter         matterState          `json:"matter"`
+	Claims         []reviewClaim        `json:"claims"`
+	Statutes       map[string]candidate `json:"statutes"`
 }
 
 type passageQuote struct {
@@ -66,7 +69,10 @@ func reviewTool() agent.Tool {
 func reviewable(i Issue) bool { return !i.notice }
 
 func (s *runState) reviewData(m matterState, issues []Issue) reviewInput {
-	in := reviewInput{audit: s.audit, Question: s.question, Matter: m, Statutes: make(map[string]candidate)}
+	in := reviewInput{
+		audit: s.audit, Question: s.question, Matter: m,
+		ParagraphCount: len(issues), Statutes: make(map[string]candidate),
+	}
 	for i, item := range issues {
 		if !reviewable(item) {
 			continue
@@ -82,6 +88,15 @@ func (s *runState) reviewData(m matterState, issues []Issue) reviewInput {
 		in.Claims = append(in.Claims, claim)
 	}
 	return in
+}
+
+// Previously verified paragraphs supply context for the whole answer. They
+// never enter expected_indices, the source list or the user's factual record.
+func (in *reviewInput) includeReviewed(claim reviewClaim) {
+	if in.Reviewed == nil {
+		in.Reviewed = make(map[int]string)
+	}
+	in.Reviewed[claim.Index] = claim.Text
 }
 
 func (in reviewInput) anchored(claim reviewClaim, q passageQuote) bool {
@@ -183,6 +198,9 @@ func (in reviewInput) apply(issues []Issue, result judgments) []reviewClaim {
 		item.Status = status.InsufficientEvidence
 		rejected = append(rejected, claim)
 		item.Text = unsupportedNotice
+		if claim.Question || j.Verdict == "unrelated" {
+			item.Text = "这部分答复未能解决你的问题，请重试。"
+		}
 		if j.Verdict == "" || j.Verdict == "rule" || j.Verdict == "applied" {
 			item.Status = status.NeedsReview
 			item.Text = uncheckedNotice
@@ -199,14 +217,27 @@ const reviewTokensPerCitation = 256
 // must not block the remaining independent claims.
 func (in reviewInput) fit(limits agent.Limits, tool agent.Definition) (agent.Turn, []reviewClaim) {
 	turn := agent.Turn{System: []agent.Message{{Role: agent.RoleSystem, Content: reviewPrompt}}}
-	var sent []reviewClaim
+	tryBatch := func(batch reviewInput) bool {
+		raw, _ := json.Marshal(batch)
+		msg := agent.Message{Role: agent.RoleUser, Content: string(raw)}
+		cost := agent.EstimateRequest(agent.Request{
+			Messages: []agent.Message{turn.System[0], msg}, Tools: []agent.Definition{tool}, MaxOutput: limits.MaxOutput,
+		})
+		if cost > limits.Tokens {
+			return false
+		}
+		turn.Question = msg
+		return true
+	}
+	var selected reviewInput
 	quotes := 0
 	for _, claim := range in.Claims {
-		if len(sent) > 0 && (quotes+max(1, len(claim.IDs)))*reviewTokensPerCitation > limits.MaxOutput {
+		if len(selected.Claims) > 0 && (quotes+max(1, len(claim.IDs)))*reviewTokensPerCitation > limits.MaxOutput {
 			continue
 		}
 		batch := in
-		batch.Claims = append(sent, claim)
+		batch.Recent, batch.Reviewed = nil, nil
+		batch.Claims = append(selected.Claims, claim)
 		batch.Indices = make([]int, 0, len(batch.Claims))
 		batch.Statutes = make(map[string]candidate)
 		for _, c := range batch.Claims {
@@ -215,24 +246,35 @@ func (in reviewInput) fit(limits agent.Limits, tool agent.Definition) (agent.Tur
 				batch.Statutes[id] = in.Statutes[id]
 			}
 		}
-		raw, _ := json.Marshal(batch)
-		msg := agent.Message{Role: agent.RoleUser, Content: string(raw)}
-		cost := agent.EstimateRequest(agent.Request{
-			Messages: []agent.Message{turn.System[0], msg}, Tools: []agent.Definition{tool}, MaxOutput: limits.MaxOutput,
-		})
-		if cost > limits.Tokens {
+		if !tryBatch(batch) {
 			continue
 		}
-		turn.Question = msg
-		sent = batch.Claims
+		selected = batch
 		quotes += max(1, len(claim.IDs))
 	}
-	return turn, sent
+	if len(selected.Claims) == 0 {
+		return turn, nil
+	}
+	// Preserve complete sources first, then the rest of this draft and the
+	// most recent exchanges that fit. Optional context must not force a split.
+	if len(in.Reviewed) > 0 {
+		selected.Reviewed = in.Reviewed
+		if !tryBatch(selected) {
+			selected.Reviewed = nil
+		}
+	}
+	for i := len(in.Recent) - 1; i >= 0; i-- {
+		selected.Recent = in.Recent[i:]
+		if !tryBatch(selected) {
+			break
+		}
+	}
+	return turn, selected.Claims
 }
 
 // Only an omitted or malformed check can be repaired. A substantive rejection
 // is final. Never accept a verdict for an index absent from this exact batch.
-func (in reviewInput) collect(sent []reviewClaim, batch judgments, checked *judgments) []reviewClaim {
+func (in *reviewInput) collect(sent []reviewClaim, batch judgments, checked *judgments) []reviewClaim {
 	var retry []reviewClaim
 	for _, claim := range sent {
 		var j judgment
@@ -255,6 +297,9 @@ func (in reviewInput) collect(sent []reviewClaim, batch judgments, checked *judg
 			continue
 		}
 		checked.Checks = append(checked.Checks, j)
+		if reason == "accepted" {
+			in.includeReviewed(claim)
+		}
 	}
 	return retry
 }

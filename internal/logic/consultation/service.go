@@ -269,6 +269,7 @@ func (s *Service) run(ctx context.Context, input Input, history []Turn, progress
 		bindPreferences(&turn, prepared.Preferences)
 	}
 	if state.feedback != nil {
+		state.feedback.history = reviewHistory(turn.History)
 		turn.System[0].Content += "\n" + revisionPrompt
 		hooks.reserves = append(hooks.reserves, state.feedback.reserve)
 	}

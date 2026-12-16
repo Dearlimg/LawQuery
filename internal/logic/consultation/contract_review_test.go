@@ -2,6 +2,7 @@ package consultation
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -50,6 +51,30 @@ func TestMixedContractWithClarification(t *testing.T) {
 			return invoke("memory", submitAnswer, `{"issues":[{"status":"out_of_scope","text":"你问过对方签了合同却未履约，我该怎么办？","citation_ids":[]}]}`), nil
 		}
 		if calls == 8 {
+			var batch reviewInput
+			payload := req.Messages[len(req.Messages)-1].Content
+			if err := json.Unmarshal([]byte(payload), &batch); err != nil {
+				t.Fatal(err)
+			}
+			if len(batch.Recent) != 1 || !strings.Contains(batch.Recent[0].Assistant, "违约责任") {
+				t.Fatal("missing prior discussion")
+			}
+			if batch.reported("违约责任") || strings.Contains(payload, "邮箱") {
+				t.Fatal("prior reply used as fact or standalone memory leaked")
+			}
+			return invoke("revise", "review_issues", `{"checks":[
+				{"index":0,"verdict":"unrelated","reason":"概括已知情况和未确认事项","quotes":[],"facts":[]}
+			]}`), nil
+		}
+		if calls == 9 {
+			if !strings.Contains(req.Messages[len(req.Messages)-1].Content, "概括已知情况") {
+				t.Fatal("missing feedback on task completion")
+			}
+			return invoke("recap", submitAnswer, `{"issues":[
+				{"status":"guidance","text":"你提到对方签了合同却未履约，合同类型还没确认。","citation_ids":[]}
+			]}`), nil
+		}
+		if calls == 10 {
 			return invoke("memory-check", "review_issues", `{"checks":[{"index":0,"verdict":"question","quotes":[],"facts":[]}]}`), nil
 		}
 		t.Fatal("unexpected model call")
@@ -65,8 +90,8 @@ func TestMixedContractWithClarification(t *testing.T) {
 	ctx := WithPreparedRun(t.Context(), PreparedRun{Facts: []Fact{{Text: "邮箱 demo@example.com"}}})
 	summary, _ := svc.Run(ctx, Input{Message: "你知道有关我的那些信息"}, history)
 	text := summary.Issues[0].Text
-	if !strings.Contains(text, question) || includes(text, "违约责任", "demo@") ||
-		len(summary.Citations) != 0 || calls != 8 || source.searches != 1 {
+	if summary.Status != status.Guidance || !strings.Contains(text, "合同类型还没确认") ||
+		includes(text, "违约责任", "demo@") || len(summary.Citations) != 0 || calls != 10 || source.searches != 1 {
 		t.Fatal(summary)
 	}
 }

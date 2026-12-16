@@ -21,6 +21,7 @@ type answerFeedback struct {
 	service  *Service
 	state    *runState
 	matter   matterState
+	history  []reviewExchange
 	required []string
 	pending  []Issue
 	approved json.RawMessage
@@ -126,6 +127,7 @@ func (c reviewClaim) exactKey() string {
 }
 
 func (f *answerFeedback) verify(ctx context.Context, data reviewInput, used agent.Result) (judgments, agent.Result) {
+	data.Recent = f.history
 	cached := []judgment{}
 	pending := make([]reviewClaim, 0, len(data.Claims))
 	byIndex := make(map[int]reviewClaim, len(data.Claims))
@@ -137,6 +139,7 @@ func (f *answerFeedback) verify(ctx context.Context, data reviewInput, used agen
 		}
 		if prior, ok := f.verified[claim.exactKey()]; ok && data.supported(claim, prior) {
 			cached = append(cached, prior)
+			data.includeReviewed(claim)
 			continue
 		}
 		pending = append(pending, claim)
