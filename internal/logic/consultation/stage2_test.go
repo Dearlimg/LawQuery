@@ -10,7 +10,6 @@ import (
 	"LawQuery/internal/dao/corpus"
 	"LawQuery/internal/logic/agent"
 	"LawQuery/internal/status"
-	"LawQuery/pkg/officialweb"
 )
 
 const mediationLaw = "中华人民共和国劳动争议调解仲裁法"
@@ -67,8 +66,8 @@ func TestBatchAndClaimGuards(t *testing.T) {
 
 func TestWebSearchScope(t *testing.T) {
 	s := newRunState(nil, corpus.Snapshot{})
-	s.web = officialweb.New("")
-	raw, err := s.webSearch(t.Context(), json.RawMessage(`{"subject":"劳动监察投诉电话","region":"陕西"}`))
+	s.web = fakeWeb{}
+	raw, err := s.webSearch(t.Context(), json.RawMessage(`{"query":"陕西 劳动监察投诉电话"}`))
 	if err != nil || s.webCalls != 1 || !strings.Contains(string(raw), "unavailable") {
 		t.Fatal("valid agent-selected region blocked", err)
 	}
@@ -79,7 +78,7 @@ func TestWebSearchScope(t *testing.T) {
 			if !slices.ContainsFunc(req.Tools, func(d agent.Definition) bool { return d.Name == "web_search" }) {
 				t.Fatal("web tool missing")
 			}
-			return invoke("web", "web_search", `{"subject":"劳动仲裁办事指南","region":"全国"}`), nil
+			return invoke("web", "web_search", `{"query":"劳动仲裁办事指南"}`), nil
 		}
 		if !strings.Contains(req.Messages[len(req.Messages)-1].Content, "unavailable") {
 			t.Fatal("expected unavailable")

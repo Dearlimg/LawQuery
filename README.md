@@ -8,7 +8,11 @@ LawQuery 面向中国大陆法律检索与咨询。已收录领域及验证范�
 
 可选精排默认关闭。完成 MySQL 第 4 版迁移后设置 `RERANK_ENABLED=true`，默认使用千问 qwen3-rerank。超时、配额不足或响应无效时沿用原融合结果。密钥、用量与实测数据见[第三阶段消融实验](docs/superpowers/plans/2026-12-13-stage3-rerank.md)。
 
-默认允许 web_search 实时核对预设的官方页面。设置 LAWQUERY_WEB_SEARCH=off 关闭。可选 BRAVE_SEARCH_API_KEY 用来扩展政府网站链接搜索，密钥只注入后端环境。前端把联网参考和审核依据分开展示。
+默认开启联网。Agent 自拟匿名检索词，`web_search` 可直接检索[最高人民法院](https://www.court.gov.cn/)和[中国政府网政策文件库](https://www.gov.cn/zhengce/zhengceku/)。后端配置 `BRAVE_SEARCH_API_KEY` 后可选跨政府网站搜索。设置 `LAWQUERY_WEB_SEARCH=off` 关闭联网。自由检索词会发送给所选站点，提交前会检查常见电话、邮箱和身份证号，不能保证识别所有身份信息。服务端不保存检索词。
+
+`search_cases` 对已发布快照中的案例单独检索。开启联网时也匹配随程序发布的[法院案例线索](internal/dao/corpus/case-links.jsonl)。线索只提供标题和来源，须经 `open_page` 阅读。工具只接受本轮候选编号，按需定位短语或续读。每轮最多搜索 4 次、打开 5 页，缓存续读不占打开次数。官网和案例作为参考单独核对，仅法条可支持本案法律结论。动态页面、重定向和 PDF 可能无法读取。
+
+如需将候选案例摘要纳入离线审核，可运行 `py -3 data/catalog/assemble.py tmp/candidate.jsonl --with-cases` 并按[语料发布流程](data/corpus/README.md)核验。构建不会修改线上快照。
 
 ## 长期记忆
 

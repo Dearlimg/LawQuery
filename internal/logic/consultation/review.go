@@ -20,10 +20,11 @@ const (
 )
 
 type reviewClaim struct {
-	Question bool     `json:"uncited,omitempty"`
-	Index    int      `json:"index"`
-	Text     string   `json:"text"`
-	IDs      []string `json:"citation_ids"`
+	Reference bool     `json:"reference,omitempty"`
+	Question  bool     `json:"uncited,omitempty"`
+	Index     int      `json:"index"`
+	Text      string   `json:"text"`
+	IDs       []string `json:"citation_ids"`
 }
 
 type reviewInput struct {
@@ -78,12 +79,22 @@ func (s *runState) reviewData(m matterState, issues []Issue) reviewInput {
 			continue
 		}
 		claim := reviewClaim{Question: item.Status != status.Answered, Index: i, Text: item.Text, IDs: []string{}}
+		for _, id := range item.WebIDs {
+			if ref, ok := s.opened[id]; ok {
+				in.Statutes[id] = candidate{ID: id, Title: ref.Title, DocumentType: "web", Excerpt: ref.Excerpt}
+				claim.IDs = append(claim.IDs, id)
+			}
+		}
 		for _, id := range item.CitationIDs {
 			doc := s.byID[id]
-			if s.read[id] && doc.DocumentType == corpus.DocumentStatute {
+			if s.read[id] && (doc.DocumentType == corpus.DocumentStatute || doc.DocumentType == corpus.DocumentCase) {
 				in.Statutes[id] = modelEvidence(doc)
 				claim.IDs = append(claim.IDs, id)
 			}
+		}
+		if item.Status == status.Guidance && len(claim.IDs) > 0 {
+			claim.Question = false
+			claim.Reference = true
 		}
 		in.Claims = append(in.Claims, claim)
 	}
@@ -137,7 +148,14 @@ func (in reviewInput) reason(claim reviewClaim, j judgment) string {
 	switch j.Verdict {
 	case "mixed", "wrong_scope", "missing_fact", "missing_condition", "unsupported", "unrelated":
 		return j.Verdict
+	case "reference":
+		if !claim.Reference || len(j.Facts) > 0 {
+			return "invalid_verdict"
+		}
 	case "rule", "applied":
+		if claim.Reference {
+			return "invalid_verdict"
+		}
 	default:
 		return "invalid_verdict"
 	}
@@ -195,10 +213,11 @@ func (in reviewInput) apply(issues []Issue, result judgments) []reviewClaim {
 		}
 		item := &issues[claim.Index]
 		item.CitationIDs = []string{}
+		item.WebIDs = nil
 		item.Status = status.InsufficientEvidence
 		rejected = append(rejected, claim)
 		item.Text = unsupportedNotice
-		if claim.Question || j.Verdict == "unrelated" {
+		if claim.Question || claim.Reference || j.Verdict == "unrelated" {
 			item.Text = "这部分答复未能解决你的问题，请重试。"
 		}
 		if j.Verdict == "" || j.Verdict == "rule" || j.Verdict == "applied" {
@@ -216,7 +235,14 @@ const reviewTokensPerCitation = 256
 // Pack complete claims with their own statutes. A single oversized claim
 // must not block the remaining independent claims.
 func (in reviewInput) fit(limits agent.Limits, tool agent.Definition) (agent.Turn, []reviewClaim) {
-	turn := agent.Turn{System: []agent.Message{{Role: agent.RoleSystem, Content: reviewPrompt}}}
+	prompt := reviewPrompt
+	for _, c := range in.Claims {
+		if c.Reference {
+			prompt += "\n" + referenceReviewPrompt
+			break
+		}
+	}
+	turn := agent.Turn{System: []agent.Message{{Role: agent.RoleSystem, Content: prompt}}}
 	tryBatch := func(batch reviewInput) bool {
 		raw, _ := json.Marshal(batch)
 		msg := agent.Message{Role: agent.RoleUser, Content: string(raw)}
@@ -292,7 +318,8 @@ func (in *reviewInput) collect(sent []reviewClaim, batch judgments, checked *jud
 			reason = "duplicate_index"
 		}
 		in.audit.record(claim.Index, reason, len(claim.IDs), len(j.Quotes))
-		if count != 1 || ((j.Verdict == "rule" || j.Verdict == "applied" || j.Verdict == "question") && reason != "accepted") {
+		positive := slices.Contains([]string{"rule", "applied", "reference", "question"}, j.Verdict)
+		if count != 1 || (positive && reason != "accepted") {
 			retry = append(retry, claim)
 			continue
 		}

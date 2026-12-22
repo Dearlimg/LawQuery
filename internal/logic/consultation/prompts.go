@@ -3,6 +3,8 @@ package consultation
 import _ "embed"
 
 var (
+	//go:embed prompts/research.md
+	researchPrompt string
 	//go:embed prompts/revision.md
 	revisionPrompt string
 
@@ -18,6 +20,8 @@ var (
 	//go:embed prompts/answer.md
 	answerPrompt string
 
+	//go:embed prompts/referenceReview.md
+	referenceReviewPrompt string
 	//go:embed prompts/reviewPrompt.md
 	reviewPrompt string
 

@@ -2,6 +2,10 @@
 
 主对话依次加载 role.md、retrieval.md 和 answer.md。登录账号的主 Agent 还会加载 memory.md，允许提交可选的原话摘录。用户确认后的展示偏好作为独立的用户数据传入，复核模型不加载账号档案。每个工具的模型说明在 tools/ 中。参考 [Codex 分层指令](https://developers.openai.com/codex/guides/agents-md/) 和 [Claude Code 模块化规则](https://code.claude.com/docs/en/memory) 的组织方式。文件由 prompts.go 显式嵌入，修改后需重新构建。此文件不送入模型。
 
+## 联网与类案
+
+research.md 说明类案比较与检索隐私。referenceReview.md 仅在复核含已读案例或网页的答复时加载。guidance 的 citation_ids 可指向案例，web_ids 指向已送达的网页片段。复核员需逐一引用这些资料的连续原文。网页候选和历史答复不进入用户事实记录。
+
 ## 复核与整稿修订
 
 - reviewPrompt.md 结合最新问题和事项记录复核回应质量与法律依据。优先保留待审段落与对应原文，预算允许时补入本稿已审段和近期脱敏问答摘录，整稿可见时评估任务完成度。既往答复只帮助理解上下文，不能证明用户事实或法律结论。复核只对本批待审编号给出判断。

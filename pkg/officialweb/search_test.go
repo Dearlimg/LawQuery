@@ -12,7 +12,7 @@ type transport func(*http.Request) (*http.Response, error)
 func (fn transport) RoundTrip(r *http.Request) (*http.Response, error) { return fn(r) }
 
 func response(body string) *http.Response {
-	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}
+	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"text/html; charset=utf-8"}}, Body: io.NopCloser(strings.NewReader(body))}
 }
 
 func TestOfficialSearchBoundaries(t *testing.T) {
@@ -33,15 +33,15 @@ func TestOfficialSearchBoundaries(t *testing.T) {
 		}
 		return response("<script>依法申请支付令的，假内容</script><p>无关</p><br/>依法申请支付令的，参考原文<br/>其他"), nil
 	})
-	if _, err := c.Search(t.Context(), "原始案情张三", "陕西"); err == nil || calls != 0 {
-		t.Fatal("free text sent")
+	if _, err := c.Read(t.Context(), "https://gov.cn.example.org"); err == nil || calls != 0 {
+		t.Fatal("non-official read")
 	}
-	refs, err := c.Search(t.Context(), "支付令申请费", "全国")
-	if err != nil || len(refs) != 1 || refs[0].Excerpt != "依法申请支付令的，参考原文" {
+	refs, err := c.Search(t.Context(), "自拟检索词", "陕西")
+	if err != nil || len(refs) != 1 || refs[0].Title != "办事" || refs[0].Excerpt != "" || calls != 1 {
 		t.Fatal(refs, err)
 	}
-	refs, err = c.Search(t.Context(), "劳动仲裁办事指南", "陕西")
-	if err != nil || len(refs) != 1 || refs[0].Title != "办事" || refs[0].Excerpt != "" || calls != 2 {
-		t.Fatal(refs, err)
+	doc, err := c.Read(t.Context(), refs[0].URL)
+	if err != nil || !strings.Contains(doc.Excerpt, "参考原文") || strings.Contains(doc.Excerpt, "假内容") {
+		t.Fatal(doc, err)
 	}
 }

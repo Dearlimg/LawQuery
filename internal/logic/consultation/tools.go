@@ -11,7 +11,6 @@ import (
 	"LawQuery/internal/dao/corpus"
 	"LawQuery/internal/logic/agent"
 	"LawQuery/internal/status"
-	"LawQuery/pkg/officialweb"
 )
 
 const (
@@ -32,11 +31,9 @@ type runState struct {
 	audit    *validationAudit
 	feedback *answerFeedback
 
-	partial      []Issue
-	web          *officialweb.Client
-	links        []officialweb.Reference
+	partial []Issue
+	webSession
 	question     string
-	webCalls     int
 	source       Corpus
 	snapshot     corpus.Snapshot
 	byQuery      map[string][]corpus.Citation
@@ -103,13 +100,17 @@ func (s *runState) tools() []agent.Tool {
 			Run:        s.calculate,
 		})
 	}
+	if lib, ok := s.source.(caseLibrary); ok {
+		tools = append(tools, s.caseTool(lib))
+	}
 	if s.web != nil {
-		tools = append(tools, s.webTool())
+		tools = append(tools, s.webTools()...)
 	}
 	return tools
 }
 
 type candidate struct {
+	Seen         bool   `json:"seen,omitempty"`
 	Preview      string `json:"preview,omitempty"`
 	Excerpt      string `json:"excerpt,omitempty"`
 	Topic        string `json:"topic,omitempty"`
@@ -181,7 +182,8 @@ func (s *runState) find(ctx context.Context, query corpus.Query) (json.RawMessag
 
 	candidates := make([]candidate, 0, len(matches))
 	for _, source := range matches {
-		if _, prior := s.byID[source.ID]; !prior {
+		_, prior := s.byID[source.ID]
+		if !prior {
 			s.byID[source.ID] = source
 			s.order = append(s.order, source.ID)
 			if s.emit != nil && s.emit.Enabled() {
@@ -197,7 +199,7 @@ func (s *runState) find(ctx context.Context, query corpus.Query) (json.RawMessag
 			content := []rune(source.Excerpt)
 			preview = string(content[:min(len(content), previewRunes)])
 		}
-		candidates = append(candidates, candidate{Excerpt: excerpt, Preview: preview,
+		candidates = append(candidates, candidate{Seen: prior, Excerpt: excerpt, Preview: preview,
 			ID: source.ID, Title: source.Title, Article: source.Article, DocumentType: source.DocumentType, Topic: source.Topic,
 		})
 	}
@@ -307,6 +309,8 @@ func (s *runState) citationProblems(index int, item Issue) []string {
 			problems = append(problems, key+" 尚未读取原文")
 		case doc.DocumentType == corpus.DocumentStatute:
 			hasStatute = true
+		default:
+			problems = append(problems, key+" 法律结论只引法条，类案请另用 guidance。")
 		}
 	}
 	if !hasStatute && len(problems) == 0 {
@@ -384,7 +388,21 @@ func (s *runState) prepareAnswer(args json.RawMessage, final bool) (json.RawMess
 	}
 	for index, submitted := range input.Issues {
 		item := submitted.Issue
-		if item.Status != status.Answered {
+		if len(item.WebIDs) > 0 && item.Status != status.Guidance {
+			return nil, invalidParam("web_ids", "官网资料请单独用 guidance 引用，法律主张只引法条。")
+		}
+		if item.Status == status.Guidance {
+			for _, id := range item.WebIDs {
+				if _, ok := s.opened[id]; !ok {
+					return nil, invalidParam("web_ids", "请先 open_page，使用返回的正文片段 id。")
+				}
+			}
+			for _, id := range item.CitationIDs {
+				if !s.read[id] || s.byID[id].DocumentType != corpus.DocumentCase {
+					return nil, invalidParam("citation_ids", "guidance 的 citation_ids 只填本轮已读案例编号，网页片段填 web_ids。")
+				}
+			}
+		} else if item.Status != status.Answered {
 			item.CitationIDs = []string{}
 		}
 		if len(item.CitationIDs) > maxCitations {

@@ -21,6 +21,7 @@ type Activity struct {
 	State      string       `json:"state"`
 	DurationMS int64        `json:"duration_ms"`
 	Summary    string       `json:"summary,omitempty"`
+	Network    *bool        `json:"network,omitempty"`
 	Scope      string       `json:"scope,omitempty"`
 	Hits       []Hit        `json:"hits,omitempty"`
 	Links      []PublicLink `json:"links,omitempty"`
@@ -39,7 +40,7 @@ func (s *runState) observeActivity(event agent.Event) {
 		s.beginActivity("model")
 	case agent.EventToolStart:
 		switch event.Tool {
-		case searchStatutes, getEvidence, calculateValues, "web_search", lookupStatute, listStatutes, "review_answer", submitAnswer:
+		case searchStatutes, searchCases, openPage, getEvidence, calculateValues, "web_search", lookupStatute, listStatutes, "review_answer", submitAnswer:
 			s.beginActivity(event.Tool)
 		default:
 			s.beginActivity("tool")
@@ -85,7 +86,7 @@ func (s *runState) endActivity(code status.Code, duration time.Duration) {
 	switch code {
 	case status.OK:
 		step.State = StateDone
-		if step.Kind == "web_search" && len(step.Links) == 0 {
+		if (step.Kind == "web_search" || step.Kind == openPage) && len(step.Links) == 0 {
 			step.State = "unavailable"
 		}
 	case status.NeedsReview:

@@ -1,176 +1,231 @@
-// Package officialweb searches published government pages without forwarding case text.
+// Package officialweb finds and reads public government sources.
 package officialweb
 
 import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"io"
+	"maps"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/net/html"
 )
 
 const (
-	timeout     = 5 * time.Second
-	maxResponse = 3 << 20
-	maxResults  = 3
-	braveURL    = "https://api.search.brave.com/res/v1/web/search"
+	maxResults     = 5
+	maxURLBytes    = 1024
+	maxTitleRunes  = 120
+	maxQueryRunes  = 256
+	maxRegionRunes = 64
+	braveURL       = "https://api.search.brave.com/res/v1/web/search"
+	courtSearch    = "https://www.court.gov.cn/search.html"
+)
+
+var (
+	ErrNoPage        = errors.New("no matching official page")
+	ErrNotConfigured = errors.New("official search provider not configured")
+	courtDetail      = regexp.MustCompile(`^/[A-Za-z0-9_-]+/xiangqing/[0-9]+\.html$`)
 )
 
 type Reference struct {
+	ID      string `json:"id,omitempty"`
 	Title   string `json:"title"`
 	URL     string `json:"url"`
 	Checked string `json:"checked_at"`
 	Excerpt string `json:"excerpt,omitempty"`
 }
+
 type Client struct {
 	key  string
 	http *http.Client
 }
 
-func New(key string) *Client {
-	return &Client{key: key, http: &http.Client{Timeout: timeout,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+func validQuery(query string) bool {
+	length := utf8.RuneCountInString(query)
+	return length > 0 && length <= maxQueryRunes && strings.IndexFunc(query, unicode.IsControl) < 0
 }
 
-type page struct{ title, link, phrase string }
+type searchHit struct{ Title, URL, Summary string }
 
-var ErrNoPage = errors.New("no matching official page")
-
-// Exact catalogue keys are selected by tool arguments, never inferred
-// from user messages. Anchors locate excerpts inside the published page.
-type catalogueKey struct{ topic, region string }
-
-var pages = map[catalogueKey]page{
-	{"劳动监察投诉电话", "西安"}: {"西安市各级劳动保障维权机构投诉举报地址、联系电话", "https://xahrss.xa.gov.cn/wsfw/ldgx/bgxz/1866672113418063874.html", "劳动保障维权机构"},
-	{"支付令申请费", "全国"}:   {"诉讼费用交纳办法", "https://www.samr.gov.cn/zw/zfxxgk/fdzdgknr/bgt/art/2023/art_b7b56c4657c64656894e66c7e1a993dc.html", "依法申请支付令"},
-	{"劳动争议诉讼费", "全国"}:  {"诉讼费用交纳办法", "https://www.samr.gov.cn/zw/zfxxgk/fdzdgknr/bgt/art/2023/art_b7b56c4657c64656894e66c7e1a993dc.html", "劳动争议案件每件"},
-	{"一审普通程序审限", "全国"}: {"民事诉讼法", "https://fgk.chinatax.gov.cn/zcfgk/c100009/c5220330/content.html", "适用普通程序审理的案件"},
-	{"一审简易程序审限", "全国"}: {"民事诉讼法", "https://fgk.chinatax.gov.cn/zcfgk/c100009/c5220330/content.html", "适用简易程序审理案件"},
-	{"劳动监察受理条件", "全国"}: {"劳动保障监察条例", "https://www.samr.gov.cn/zw/zfxxgk/fdzdgknr/bgt/art/2023/art_88c06f0e9d2e4653b74ebd1409854ecd.html", "已经按照劳动争议处理程序"},
-	{"劳动争议支付令", "全国"}:  {"劳动争议司法解释（一）", "https://www.court.gov.cn/zixun/xiangqing/282121.html", "申请支付令被人民法院裁定终结"},
-}
-var Topics = []string{"支付令申请费", "劳动争议诉讼费", "一审普通程序审限", "一审简易程序审限", "劳动监察受理条件", "劳动争议支付令",
-	"劳动监察投诉电话", "劳动仲裁办事指南", "法律援助申请", "法院立案材料", "最低工资标准", "工伤认定材料", "婚姻登记", "不动产登记"}
-var Regions = strings.Fields("全国 北京 上海 天津 重庆 河北 山西 辽宁 吉林 黑龙江 江苏 浙江 安徽 福建 江西 山东 河南 湖北 湖南 广东 海南 四川 贵州 云南 陕西 甘肃 青海 内蒙古 广西 西藏 宁夏 新疆 西安 深圳 广州 杭州 成都 武汉")
-
-// Only enumerated labels can reach the search provider. Result URLs are never fetched.
-func (c *Client) Search(ctx context.Context, topic, region string) ([]Reference, error) {
-	if !slices.Contains(Topics, topic) || !slices.Contains(Regions, region) {
-		return nil, errors.New("invalid search scope")
+// Search receives an anonymized query from the consultation tool. A search
+// hit identifies a candidate. Its contents are only available through Read.
+func (c *Client) Search(ctx context.Context, query, region string) ([]Reference, error) {
+	query, region = strings.TrimSpace(query), strings.TrimSpace(region)
+	badRegion := utf8.RuneCountInString(region) > maxRegionRunes || strings.IndexFunc(region, unicode.IsControl) >= 0
+	if !validQuery(query) || badRegion {
+		return nil, errors.New("invalid search query")
 	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	p, known := pages[catalogueKey{topic, region}]
-	now := time.Now().UTC().Format(time.RFC3339)
-	if known {
-		data, err := c.fetch(ctx, p.link, false)
-		if err == nil {
-			if text := matchParagraph(data, p.phrase); text != "" {
-				return []Reference{{Title: p.title, URL: p.link, Checked: now, Excerpt: text}}, nil
-			}
-		}
+	if !c.Configured() {
+		return nil, ErrNotConfigured
 	}
-	if c.key == "" {
-		return nil, ErrNoPage
+	q := strings.TrimSpace(region+" "+query) + " site:gov.cn"
+	req, err := http.NewRequestWithContext(
+		ctx,
+		http.MethodGet,
+		braveURL+"?count=10&q="+url.QueryEscape(q),
+		nil,
+	)
+	if err != nil {
+		return nil, err
 	}
-	q := region + " " + topic + " (site:gov.cn OR site:court.gov.cn OR site:spp.gov.cn)"
-	raw, err := c.fetch(ctx, braveURL+"?count=10&q="+url.QueryEscape(q), true)
+	req.Header.Set("X-Subscription-Token", c.key)
+	req.Header.Set("Accept", "application/json")
+	raw, _, err := c.fetch(req)
 	if err != nil {
 		return nil, err
 	}
 	var result struct {
-		Web struct{ Results []struct{ Title, URL string } }
+		Web struct{ Results []searchHit }
 	}
-	if err = json.Unmarshal([]byte(raw), &result); err != nil {
+	if err = json.Unmarshal(raw, &result); err != nil {
 		return nil, err
 	}
-	var refs []Reference
+	return references(result.Web.Results)
+}
+
+// SearchPolicy uses the central government's public policy library. Prioritize
+// matches highlighted by the provider in document titles across all categories.
+func (c *Client) SearchPolicy(ctx context.Context, query string) ([]Reference, error) {
+	if !validQuery(query) {
+		return nil, ErrNoPage
+	}
+	endpoint := "https://sousuo.www.gov.cn/search-gov/data?t=zhengcelibrary&p=0&n=10&q=" + url.QueryEscape(query)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, err
+	}
+	data, _, err := c.fetch(req)
+	if err != nil {
+		return nil, err
+	}
+	type group struct{ ListVO []searchHit }
+	var response struct {
+		Code     int
+		SearchVO struct{ CatMap map[string]group }
+	}
+	if err := json.Unmarshal(data, &response); err != nil {
+		return nil, err
+	}
+	if response.Code != http.StatusOK {
+		return nil, errors.New("policy search unavailable")
+	}
+	hits := []searchHit{}
+	clean := strings.NewReplacer("<em>", "", "</em>", "", "<br/>", " ")
+	score := func(hit searchHit) int {
+		return 2*strings.Count(hit.Title, "<em>") + strings.Count(hit.Summary, "<em>")
+	}
+	for _, name := range slices.Sorted(maps.Keys(response.SearchVO.CatMap)) {
+		for _, hit := range response.SearchVO.CatMap[name].ListVO {
+			hits = append(hits, hit)
+		}
+	}
+	slices.SortStableFunc(hits, func(a, b searchHit) int { return score(b) - score(a) })
+	for i := range hits {
+		hits[i].Title = clean.Replace(hits[i].Title)
+	}
+	return references(hits)
+}
+
+// SearchCourt queries the Supreme People's Court's own index. Only article
+// links inside the result list qualify, not navigation or related links.
+func (c *Client) SearchCourt(ctx context.Context, query string) ([]Reference, error) {
+	query = strings.TrimSpace(query)
+	if !validQuery(query) {
+		return nil, errors.New("invalid search query")
+	}
+	req, err := http.NewRequestWithContext(
+		ctx,
+		http.MethodGet,
+		courtSearch+"?content="+url.QueryEscape(query),
+		nil,
+	)
+	if err != nil {
+		return nil, err
+	}
+	doc, err := c.document(req)
+	if err != nil {
+		return nil, err
+	}
+	hits := make([]searchHit, 0, maxResults)
+	for node := range doc.Descendants() {
+		if !slices.Contains(strings.Fields(attr(node, "class")), "search_list") {
+			continue
+		}
+		for a := range node.Descendants() {
+			if a.Type != html.ElementNode || a.Data != "a" {
+				continue
+			}
+			link, err := req.URL.Parse(attr(a, "href"))
+			if err != nil || link.Host != req.URL.Host || !courtDetail.MatchString(link.Path) {
+				continue
+			}
+			title := attr(a, "title")
+			if title == "" {
+				title = visibleText(a)
+			}
+			hits = append(hits, searchHit{Title: title, URL: link.String()})
+		}
+		break
+	}
+	return references(hits)
+}
+
+func references(hits []searchHit) ([]Reference, error) {
+	refs := make([]Reference, 0, maxResults)
+	now := time.Now().UTC().Format(time.RFC3339)
 	seen := map[string]bool{}
-	for _, item := range result.Web.Results {
-		if !official(item.URL) || seen[item.URL] {
+	for _, item := range hits {
+		link, _, _ := strings.Cut(item.URL, "#")
+		if !official(link) || seen[link] {
 			continue
 		}
-		if item.Title == "" || len(item.Title) > 480 || len(item.URL) > 1024 {
+		title := normalizedText(html.UnescapeString(item.Title), maxTitleRunes)
+		if title == "" {
 			continue
 		}
-		seen[item.URL] = true
-		refs = append(refs, Reference{Title: item.Title, URL: item.URL, Checked: now})
+		seen[link] = true
+		refs = append(refs, Reference{Title: title, URL: link, Checked: now})
 		if len(refs) == maxResults {
 			break
 		}
+	}
+	if len(refs) == 0 {
+		return nil, ErrNoPage
 	}
 	return refs, nil
 }
 
 func official(raw string) bool {
-	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != "https" || u.User != nil || u.Port() != "" {
+	if len(raw) > maxURLBytes || strings.ContainsAny(raw, "\\ \t\r\n") {
 		return false
 	}
-	host := strings.ToLower(u.Hostname())
-	return strings.HasSuffix(host, ".gov.cn") || strings.HasSuffix(host, ".spp.gov.cn") || strings.HasSuffix(host, ".npc.gov.cn")
-}
-
-func (c *Client) fetch(ctx context.Context, link string, provider bool) (string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, link, nil)
-	if err != nil {
-		return "", err
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" {
+		return false
 	}
-	if provider {
-		req.Header.Set("X-Subscription-Token", c.key)
+	if u.User != nil || u.Host != u.Hostname() {
+		return false
 	}
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return "", err
+	host := strings.ToLower(u.Host)
+	if !strings.HasSuffix(host, ".gov.cn") || len(host) > 253 {
+		return false
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("official search HTTP %d", resp.StatusCode)
-	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse+1))
-	if err != nil || len(data) > maxResponse {
-		return "", errors.New("invalid search response")
-	}
-	return string(data), nil
-}
-
-func matchParagraph(raw, phrase string) string {
-	z := html.NewTokenizer(strings.NewReader(raw))
-	var line strings.Builder
-	flush := func() string {
-		text := strings.Join(strings.Fields(line.String()), " ")
-		line.Reset()
-		if strings.Contains(text, phrase) && len([]rune(text)) <= 380 {
-			return text
+	for label := range strings.SplitSeq(host, ".") {
+		if label == "" || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return false
 		}
-		return ""
-	}
-	for {
-		token := z.Next()
-		switch token {
-		case html.ErrorToken:
-			return ""
-		case html.TextToken:
-			if line.Len() < 4096 {
-				line.Write(z.Text())
-			}
-		case html.StartTagToken, html.SelfClosingTagToken, html.EndTagToken:
-			name, _ := z.TagName()
-			switch string(name) {
-			case "p", "div", "td", "li", "br", "h1":
-				if text := flush(); text != "" {
-					return text
-				}
-			case "style", "script", "title":
-				line.Reset()
+		for _, r := range label {
+			if r != '-' && (r < 'a' || r > 'z') && (r < '0' || r > '9') {
+				return false
 			}
 		}
 	}
+	return true
 }

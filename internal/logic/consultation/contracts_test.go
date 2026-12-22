@@ -67,8 +67,8 @@ func TestParameterCorrections(t *testing.T) {
 		{"date-pad", searchStatutes, `{"query":"test","applicable_date":"2024-2-9"}`, "applicable_date"},
 		{"long", searchStatutes, `{"query":"` + strings.Repeat("字", 81) + `"}`, "query"},
 		{"bad-type", searchStatutes, `{"query":null}`, "query"},
-		{"region", "web_search", `{"subject":"法律援助申请","region":"sensitive-value"}`, "region"},
-		{"subject", "web_search", `{"subject":"sensitive-value","region":"全国"}`, "subject"},
+		{"web-query", "web_search", `{"query":" "}`, "query"},
+		{"page", "open_page", `{"id":"w1","offset":-1}`, "offset"},
 		{"operation", calculateValues, `{"operation":"xyz","issue_id":"a","fact_ids":["fact-x-1","fact-x-2"]}`, "operation"},
 		{"facts", calculateValues, `{"operation":"sum_amounts","issue_id":"a","fact_ids":["fact-x-1"]}`, "fact_ids"},
 		{"invalid-article", lookupStatute, `{"name":"示例法","article":"第〇x条"}`, "article"},
@@ -426,8 +426,9 @@ func TestBudgetHookIncludesVerifierAndLastCall(t *testing.T) {
 
 func TestWebLimitIsNotAParameterFailure(t *testing.T) {
 	s := newRunState(&corpusFixture{}, corpus.Snapshot{})
+	s.web = fakeWeb{}
 	s.webCalls = maxWebCalls
-	data, err := s.webSearch(t.Context(), json.RawMessage(`{"subject":"法律援助申请","region":"全国"}`))
+	data, err := s.webSearch(t.Context(), json.RawMessage(`{"query":"法律援助申请"}`))
 	if err != nil || !strings.Contains(string(data), "unavailable") || s.webCalls != maxWebCalls {
 		t.Fatal(string(data), err)
 	}

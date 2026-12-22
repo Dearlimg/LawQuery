@@ -211,6 +211,25 @@ SELECT COALESCE(release_id, 0) FROM active_corpus_release WHERE singleton_id = 1
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Run("CasesWithoutVectors", func(t *testing.T) {
+		repo := corpus.New(mysql)
+		if count, err := repo.CaseCount(ctx, snapshot); err != nil || count != 1 {
+			t.Fatalf("case count %d: %v", count, err)
+		}
+		found, err := repo.SearchCases(ctx, snapshot, "房东退还押金")
+		if err != nil || len(found) != 1 {
+			t.Fatalf("case search: %+v %v", found, err)
+		}
+		c := found[0]
+		identified := c.DocumentType == corpus.DocumentCase && c.ID != "" && c.VersionID != ""
+		located := c.SourceURL != "" && c.EndByte-c.StartByte == len(c.Excerpt)
+		if !identified || !located || !strings.Contains(c.Excerpt, "退还押金") {
+			t.Fatalf("case citation: %+v", c)
+		}
+		if hits, err := repo.SearchCases(ctx, snapshot, "拖欠工资"); err != nil || len(hits) != 0 {
+			t.Fatalf("unrelated case: %+v %v", hits, err)
+		}
+	})
 	query := corpus.Query{StatuteName: rentalLaw, Article: "第十条", ApplicableDate: "2025-09-14"}
 	sources, err := repository.Find(ctx, snapshot, query)
 	if err != nil || len(sources) != 0 {

@@ -97,11 +97,14 @@ func answerSchema(signedIn, reviewed bool) schema {
 		"topic":           choice("可选主题", "labor", "injury", "rental", "contract", "family", "inheritance", "property", "personality", "civil_general", "tort"),
 		"status":          choice("本段答复状态", states...),
 		"text":            schema{"type": "string", "description": "本段面向用户的内容", "maxLength": maxIssueRunes},
-		"citation_ids":    identifiers("本段已读法条 ID，无引用填空数组", 0, maxCitations),
+		"citation_ids":    identifiers("answered 引法条，guidance 可引已读案例，其他填 []", 0, maxCitations),
 		"calculation_ids": identifiers("本事项计算结果 ID", 0, maxCalculations),
 		"gap": choice("缺少的依据类别", "other_costs", "inspection_fee", "court_fee", "legal_aid", "materials",
 			"trial_time", "duration", "location", "procedure", "law"),
 	}, "status", "text", "citation_ids")
+	if reviewed {
+		part["properties"].(schema)["web_ids"] = identifiers("guidance 引用 open_page 已读片段编号", 0, 3)
+	}
 	issues := list("按展示顺序提交完整答复", part, maxIssues)
 	issues["minItems"] = 1
 	params := schema{"issues": issues, "note": schema{"type": "string", "description": "可选事项摘要", "maxLength": maxEventRunes}}
@@ -119,10 +122,10 @@ func answerSchema(signedIn, reviewed bool) schema {
 
 func reviewSchema() schema {
 	anchor := object(schema{
-		"id":    textParam("本段法条 ID", 128),
+		"id":    textParam("本段来源 ID", 128),
 		"quote": schema{"type": "string", "description": "连续原文短摘", "minLength": minAnchorRunes, "maxLength": maxIssueRunes},
 	}, "id", "quote")
-	verdict := choice("逐段判断", "question", "rule", "applied", "missing_fact", "missing_condition", "wrong_scope", "unsupported", "unrelated", "mixed")
+	verdict := choice("逐段判断", "reference", "question", "rule", "applied", "missing_fact", "missing_condition", "wrong_scope", "unsupported", "unrelated", "mixed")
 	facts := list("必要的用户原话，无则 []", schema{
 		"type": "string", "minLength": minAnchorRunes, "maxLength": MaxQuestionRunes,
 	}, maxMathFacts)

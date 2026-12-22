@@ -4,6 +4,8 @@ const activityTypes = new Map(Object.entries({
   model: ['mark', '模型思考', '正在思考'],
   search_statutes: ['search', '检索法规库', '正在检索法规库'],
   get_evidence: ['book', '调取原文', '正在调取原文'],
+  search_cases: ['search', '检索类案', '正在检索类案'],
+  open_page: ['book', '阅读官网正文', '正在阅读官网正文'],
   web_search: ['globe', '联网搜索', '正在搜索官方网页'],
   calculate_values: ['calculate', '数值计算', '正在计算'],
   list_statutes: ['book', '查看法规目录', '正在查看法规目录'],
@@ -47,7 +49,7 @@ function processStatus(result) {
 
 function resultList(step, refs) {
   const list = element('ul', 'process-results');
-  if (step.kind === 'web_search') {
+  if (step.links?.length) {
     for (const ref of step.links || []) {
       const link = officialLink(ref);
       if (!link) continue;
@@ -56,7 +58,6 @@ function resultList(step, refs) {
       row.append(link, element('small', '', link.hostname));
       list.append(row);
     }
-    return list;
   }
   for (const hit of step.hits || []) {
     const article = /^\d+$/.test(hit.article) ? '第' + hit.article + '条' : hit.article;
@@ -77,6 +78,7 @@ function isStatuteSearch(step) {
 
 function activitySummary(step, count, refs) {
   if (step.state !== 'done') return step.summary || (step.state === 'running' ? '' : '未完成');
+  if (step.kind === 'search_cases') return [(step.hits?.length || 0) + ' 条库内案例', step.links?.length && step.links.length + ' 条官网线索'].filter(Boolean).join(' · ');
   if (isStatuteSearch(step)) {
     const used = refs && step.hits?.filter(hit => refs.cited.has(hit.id)).length;
     return [step.summary, count ? count + ' 条候选' : '未找到候选', used && '引用 ' + used + ' 条'].filter(Boolean).join(' · ');
@@ -175,12 +177,13 @@ class ProcessView {
     const steps = process?.steps || [...this.steps.values()].map(entry => entry.step);
     if (!steps.length) return null;
     const elapsed = process?.duration_ms ?? performance.now() - this.started;
-    const searches = steps.filter(isStatuteSearch).length;
-    const web = steps.filter(step => step.kind === 'web_search');
+    const searches = steps.filter(step => isStatuteSearch(step) || step.kind === 'search_cases').length;
+    const web = steps.filter(step => step.kind === 'web_search' && step.network !== false && step.state !== 'failed');
+    const reads = steps.filter(step => step.kind === 'open_page' && step.network).length;
     const hasPages = web.some(step => step.links?.some(ref => officialURL(ref.url)));
     const webStatus = hasPages ? '联网 ' + web.length + ' 次' : '联网未获结果';
     this.label.textContent = ['处理过程', processStatus(result), '用时 ' + elapsedTime(elapsed),
-      searches && '检索 ' + searches + ' 次', web.length && webStatus].filter(Boolean).join(' · ');
+      searches && '检索 ' + searches + ' 次', web.length && webStatus, reads && '打开网页 ' + reads + ' 次'].filter(Boolean).join(' · ');
     this.list.replaceChildren();
     for (const step of steps) {
       const final = step.state === 'running' ? { ...step, state: 'stopped', summary: '未收到结果' } : step;

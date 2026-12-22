@@ -58,7 +58,7 @@ const issueLabels = new Map(Object.entries({
   [codes.cancelled]: '已停止',
 }));
 
-const referenceLabels = { case: '参考案例', faq: '官方问答' };
+const referenceLabels = { web: '官网参考', case: '参考案例', faq: '官方问答' };
 const progressLabels = {
   accepted: '已接收请求',
   searching: '正在检索审核资料',
@@ -380,7 +380,7 @@ function citationCard(citation, number, numbered) {
     body.append(link);
   }
   card.append(body);
-  return { card, number, title: [title, meta].filter(Boolean).join(' · ') };
+  return { card, number, kind, title: [title, meta].filter(Boolean).join(' · ') };
 }
 
 function appendInlineText(node, text) {
@@ -448,7 +448,7 @@ function citationMarker(ref, verifiedOn) {
   button.setAttribute('aria-haspopup', 'dialog');
   button.addEventListener('click', () => {
     const dialog = element('dialog', 'dialog evidence-dialog');
-    dialog.setAttribute('aria-label', '法律依据');
+    dialog.setAttribute('aria-label', ref.kind || '法律依据');
     const close = element('button', 'evidence-button', '关闭');
     close.type = 'button';
     close.addEventListener('click', () => dialog.close());
@@ -460,7 +460,7 @@ function citationMarker(ref, verifiedOn) {
     });
     const citations = element('section', 'citations');
     const heading = element('div', 'citations-heading');
-    heading.append(element('h3', '', '引用依据'));
+    heading.append(element('h3', '', ref.kind || '引用依据'));
     if (verifiedOn) heading.append(element('small', '', '资料核验于 ' + verifiedOn));
     ref.card.open = true;
     citations.append(heading, ref.card);
@@ -491,6 +491,10 @@ function renderResult(turn, result, process) {
   for (const citation of result.citations || []) {
     if (citation.id && !cards.has(citation.id)) cards.set(citation.id, citationCard(citation, cards.size + 1, numbered));
   }
+  for (const ref of result.web_references || []) {
+    if (!ref.id || cards.has(ref.id) || !officialURL(ref.url)) continue;
+    cards.set(ref.id, citationCard({ ...ref, document_type: 'web', source_url: ref.url }, cards.size + 1, numbered));
+  }
   // Live completion and replay share the Agent's paragraph and citation order.
   const cited = new Set();
   for (const issue of issues) {
@@ -499,13 +503,13 @@ function renderResult(turn, result, process) {
       continue;
     }
     const paragraph = issueBody(issue.text);
-    if (issue.status === 'answered') {
+    if (issue.status === 'answered' || issue.status === 'guidance') {
       const end = paragraph.querySelectorAll('p, li, h4');
       const tail = end[end.length - 1];
-      for (const id of new Set(issue.citation_ids || [])) {
+      for (const id of new Set([...(issue.citation_ids || []), ...(issue.web_ids || [])])) {
         const ref = cards.get(id);
         if (!tail || !ref) continue;
-        tail.append(citationMarker(ref, result.verified_on));
+        tail.append(citationMarker(ref, ref.kind === '官网参考' ? null : result.verified_on));
         cited.add(id);
       }
     }
@@ -523,13 +527,15 @@ function renderResult(turn, result, process) {
   if (result.web_references?.length && !stopped) {
     const section = element('details', 'research-details web-references');
     section.append(element('summary', '', '联网参考 · 官方网页'));
+    const listed = new Set();
     for (const ref of result.web_references) {
       const link = officialLink(ref);
-      if (!link) continue;
+      if (!link || listed.has(ref.url)) continue;
+      listed.add(ref.url);
       const card = element('div', 'response-text');
       card.append(link, element('small', '', ' · ' + link.hostname + ' · 检索于 ' +
         new Date(ref.checked_at).toLocaleString('zh-CN')));
-      if (ref.excerpt) card.append(element('p', '', ref.excerpt));
+      if (ref.excerpt && !ref.id) card.append(element('p', '', ref.excerpt));
       section.append(card);
     }
     section.append(element('small', '', '网页信息可能更新，请打开原文核实适用条件。'));
@@ -639,7 +645,7 @@ class StreamView {
         this.process.update(step);
         if (step?.state === 'running') {
           const action = activityTypes.get(step.kind)?.[2] || '正在调用工具';
-          const phase = ['search_statutes', 'lookup_statute', 'list_statutes', 'web_search'].includes(step.kind) ? 'searching' : 'checking';
+          const phase = ['search_statutes', 'lookup_statute', 'list_statutes', 'search_cases', 'web_search'].includes(step.kind) ? 'searching' : 'checking';
           renderProgress(this.turn, step.summary || action, phase);
         }
         break;

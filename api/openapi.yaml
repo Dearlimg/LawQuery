@@ -1041,6 +1041,7 @@ components:
             properties:
               title: {type: string}
               url: {type: string, format: uri}
+              id: {type: string, description: Turn-local ID of an opened excerpt.}
               checked_at: {type: string, format: date-time}
               excerpt: {type: string}
         memory_suggestion:
@@ -1061,6 +1062,10 @@ components:
               topic: {enum: [labor, injury, rental, contract, family, inheritance, property, personality, civil_general, tort]}
               status: {$ref: '#/components/schemas/ConsultationStatus'}
               text: {type: string}
+              web_ids:
+                type: array
+                description: References to official excerpts supporting a guidance paragraph.
+                items: {type: string}
               citation_ids:
                 type: array
                 items: {type: string}
@@ -1072,11 +1077,12 @@ components:
       required: [index, kind, state, duration_ms]
       properties:
         index: {type: integer, minimum: 0}
-        kind: {enum: [model, search_statutes, lookup_statute, list_statutes, get_evidence, web_search, calculate_values, signal_danger, review_answer, submit_answer, tool]}
+        kind: {enum: [model, search_statutes, lookup_statute, list_statutes, search_cases, get_evidence, web_search, open_page, calculate_values, signal_danger, review_answer, submit_answer, tool]}
         state: {enum: [running, done, failed, revision, stopped, unavailable]}
         duration_ms: {type: integer, minimum: 0}
         summary: {type: string}
-        scope: {type: string, description: Predefined web search region and subject.}
+        scope: {type: string, description: Search provider.}
+        network: {type: boolean, description: Whether this step attempted an external request.}
         hits:
           type: array
           description: Candidate or fetched documents. Only final answer citation IDs indicate actual use.

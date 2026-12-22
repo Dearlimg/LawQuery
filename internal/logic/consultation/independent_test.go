@@ -9,7 +9,6 @@ import (
 	"LawQuery/internal/dao/corpus"
 	"LawQuery/internal/logic/agent"
 	"LawQuery/internal/status"
-	"LawQuery/pkg/officialweb"
 )
 
 func TestIndependentConclusions(t *testing.T) {
@@ -130,9 +129,9 @@ func TestReviewCoverageBySource(t *testing.T) {
 func TestWebAudit(t *testing.T) {
 	var logs strings.Builder
 	s := newRunState(nil, corpus.Snapshot{})
-	s.web = officialweb.New("")
+	s.web = fakeWeb{}
 	s.audit = &validationAudit{logger: slog.New(slog.NewTextHandler(&logs, nil))}
-	_, err := s.webSearch(t.Context(), []byte(`{"subject":"劳动仲裁办事指南","region":"全国"}`))
+	_, err := s.webSearch(t.Context(), []byte(`{"query":"劳动仲裁办事指南"}`))
 	if err != nil || !strings.Contains(logs.String(), "outcome=no_page") || !strings.Contains(logs.String(), "result_count=0") || strings.Contains(logs.String(), "劳动仲裁") {
 		t.Error(err, logs.String())
 	}

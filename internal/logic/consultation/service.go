@@ -26,6 +26,7 @@ type Issue struct {
 	Status      status.Code `json:"status"`
 	Text        string      `json:"text"`
 	CitationIDs []string    `json:"citation_ids"`
+	WebIDs      []string    `json:"web_ids,omitempty"`
 }
 
 type Result struct {
@@ -99,7 +100,7 @@ var progressText = map[Progress]string{
 
 type Service struct {
 	reviewEnabled bool
-	web           *officialweb.Client
+	web           webClient
 	model         agent.Model
 	corpus        Corpus
 	limits        agent.Limits
@@ -114,7 +115,7 @@ func (s *Service) WithApplicabilityReview() *Service {
 }
 
 // WithWeb enables searches for public service information at initialization.
-func (s *Service) WithWeb(client *officialweb.Client) *Service { s.web = client; return s }
+func (s *Service) WithWeb(client webClient) *Service { s.web = client; return s }
 
 func New(model agent.Model, source Corpus, limits agent.Limits, logger *slog.Logger) *Service {
 	return &Service{model: model, corpus: source, limits: limits, logger: logger}
@@ -269,6 +270,9 @@ func (s *Service) run(ctx context.Context, input Input, history []Turn, progress
 		bindPreferences(&turn, prepared.Preferences)
 	}
 	if state.feedback != nil {
+		if _, hasCases := s.corpus.(caseLibrary); hasCases || s.web != nil {
+			turn.System[0].Content += "\n" + researchPrompt
+		}
 		state.feedback.history = reviewHistory(turn.History)
 		turn.System[0].Content += "\n" + revisionPrompt
 		hooks.reserves = append(hooks.reserves, state.feedback.reserve)
@@ -306,9 +310,7 @@ func (s *Service) run(ctx context.Context, input Input, history []Turn, progress
 		return issue(result, status.NeedsReview, "工具参数多次校验失败，本轮已停止。请交由人工核对。"), status.OK
 	}
 	result.StopReason = run.StopReason
-	if run.StopReason != status.UserCancelled {
-		result.WebReferences = state.links
-	}
+
 	var answer submittedAnswer
 	switch {
 	case run.StopReason == status.Completed:
@@ -345,6 +347,7 @@ func (s *Service) run(ctx context.Context, input Input, history []Turn, progress
 	}
 	if len(answer.Issues) > 0 {
 		result.Issues, result.Citations = answer.Issues, state.cited(answer.Issues)
+		result.WebReferences = state.citedPages(answer.Issues)
 		if ctx.Err() != nil {
 			return stopped(result, ctx.Err())
 		}

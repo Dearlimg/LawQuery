@@ -26,7 +26,9 @@ var examples = map[string]string{
 	lookupStatute:   `{"name":"示例法","article":"第十二条"}`,
 	getEvidence:     `{"ids":["a","b"]}`,
 	calculateValues: `{"issue_id":"p1","operation":"calendar_days_between","fact_ids":["fact-x-1","fact-x-2"]}`,
-	"web_search":    `{"subject":"法律援助申请","region":"全国"}`,
+	"web_search":    `{"query":"公开检索词"}`,
+	openPage:        `{"id":"w1"}`,
+	searchCases:     `{"query":"争议事实"}`,
 	submitAnswer:    `{"issues":[{"issue_id":"p1","status":"needs_clarification","text":"请补充相关事实。","citation_ids":[]}]}`,
 	"review_issues": `{"checks":[{"index":0,"verdict":"question","quotes":[],"facts":[]}]}`,
 }

@@ -6,20 +6,24 @@ import (
 )
 
 func TestOfficialPagesLive(t *testing.T) {
-	if os.Getenv("LAWQUERY_WEB_LIVE") != "1" {
-		t.Skip("explicit live fetch")
+	q := os.Getenv("LAWQUERY_WEB_LIVE_QUERY")
+	if q == "" {
+		t.Skip("explicit live query required")
 	}
 	c := New("")
-	for topic := range pages {
-		t.Run(topic.region+topic.topic, func(t *testing.T) {
-			t.Parallel()
-			refs, err := c.Search(t.Context(), topic.topic, topic.region)
-			if err != nil {
-				data, e := c.fetch(t.Context(), pages[topic].link, false)
-				t.Error(err, e, len(data), matchParagraph(data, pages[topic].phrase) != "")
-				return
-			}
-			t.Log(refs[0].Title, len(refs[0].Excerpt))
-		})
+	var refs []Reference
+	var err error
+	if os.Getenv("LAWQUERY_WEB_LIVE_SOURCE") == "policy" {
+		refs, err = c.SearchPolicy(t.Context(), q)
+	} else {
+		refs, err = c.SearchCourt(t.Context(), q)
 	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	article, err := c.Read(t.Context(), refs[0].URL)
+	if err != nil || article.Excerpt == "" {
+		t.Fatal(err)
+	}
+	t.Log(article.Title, len([]rune(article.Excerpt)))
 }

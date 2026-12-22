@@ -9,7 +9,6 @@ import (
 
 	"LawQuery/internal/logic/agent"
 	"LawQuery/internal/status"
-	"LawQuery/pkg/officialweb"
 )
 
 func TestActivityStreamAndStoredProcess(t *testing.T) {
@@ -17,7 +16,7 @@ func TestActivityStreamAndStoredProcess(t *testing.T) {
 	responses := []agent.Response{
 		invoke("private-id", searchStatutes, `{"query":"工资 13800138000"}`),
 		invoke("read", getEvidence, `{"ids":["source-1"]}`),
-		invoke("web", "web_search", `{"subject":"劳动仲裁办事指南","region":"全国"}`),
+		invoke("web", "web_search", `{"query":"劳动仲裁办事指南"}`),
 		invoke("bad", getEvidence, `{"id":"untrusted-id"}`),
 		invoke("end", submitAnswer, `{"issues":[{"status":"needs_clarification","text":"请补充","citation_ids":[]}]}`),
 		invoke("check", "review_issues", `{"checks":[{"index":0,"verdict":"question","quotes":[],"facts":[]}]}`),
@@ -28,7 +27,7 @@ func TestActivityStreamAndStoredProcess(t *testing.T) {
 		return next, nil
 	})
 	service := New(model, &corpusFixture{}, agent.DefaultLimits(), nil).
-		WithWeb(officialweb.New("")).WithApplicabilityReview()
+		WithWeb(fakeWeb{}).WithApplicabilityReview()
 	events := []*Activity{}
 	var query string
 	emitter := NewEmitter("", func(_ int64, part Part) {
@@ -47,7 +46,7 @@ func TestActivityStreamAndStoredProcess(t *testing.T) {
 	if query != "工资 [已隐去]" || len(steps[1].Hits) != 1 || !reflect.DeepEqual(steps[1].Hits, steps[3].Hits) {
 		t.Fatal(query, steps)
 	}
-	if steps[5].State != "unavailable" || steps[5].Scope != "全国 · 劳动仲裁办事指南" {
+	if steps[5].State != "unavailable" || steps[5].Scope != "最高人民法院站内" {
 		t.Fatal(steps[5])
 	}
 	if steps[7].State != StateFailed || len(steps[7].Hits) != 0 || steps[9].Summary != "1 段通过复核" {

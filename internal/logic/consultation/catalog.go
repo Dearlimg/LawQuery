@@ -20,7 +20,7 @@ func (s *runState) catalogTool(source statuteCatalog) agent.Tool {
 		"offset": schema{"type": "integer", "description": "首批省略，翻页传 next_offset", "minimum": 0, "maximum": 1000000},
 	})
 	return agent.Tool{
-		Definition: definition(listStatutes, "查看当前快照可检索的法名和收录条数，目录本身不能作依据。", params),
+		Definition: definition(listStatutes, "查看当前快照的法名、条数和案例文档数，目录本身不能作依据。", params),
 		Replayable: true,
 		Run: func(ctx context.Context, raw json.RawMessage) (json.RawMessage, error) {
 			var in struct {
@@ -34,6 +34,11 @@ func (s *runState) catalogTool(source statuteCatalog) agent.Tool {
 				return nil, agent.Rejection{Code: status.CorpusUnavailable}
 			}
 			page := map[string]any{"verified_on": s.snapshot.VerifiedOn}
+			if lib, ok := source.(caseLibrary); ok {
+				if n, err := lib.CaseCount(ctx, s.snapshot); err == nil {
+					page["case_documents"] = n
+				}
+			}
 			next := in.Offset
 			page["statutes"] = []corpus.Coverage{}
 			for i := range docs[:min(len(docs), corpus.CatalogPageSize)] {
