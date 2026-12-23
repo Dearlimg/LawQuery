@@ -104,6 +104,22 @@ func activityError(event agent.Event) string {
 	if answerLengthError(event) {
 		return answerLengthMessage()
 	}
+	switch event.ValidationRule {
+	case answerCountRule:
+		return answerCountMessage()
+	case "missing_issue_id":
+		return "修订稿遗漏了原有事项"
+	case "duplicate_issue_id":
+		return "答复中存在重复的事项编号"
+	case "web_status", "unread_web_id", "invalid_case_id":
+		return "网页或案例引用与答复不匹配"
+	case "invalid_issue_text":
+		return "答复段落为空或内容无效"
+	case "invalid_calculation_id":
+		return "计算结果与答复事项不匹配"
+	case "preview_repeated":
+		return "答复已预审，不能重复预审"
+	}
 	switch event.Code {
 	case status.InvalidCitation:
 		return "引用未通过校验"
@@ -127,6 +143,10 @@ func (s *runState) reviewSummary(total, rejected int) {
 		return
 	}
 	if rejected > 0 {
+		if s.feedback != nil && s.feedback.attempts+1 >= maxAnswerAttempts {
+			s.describe(strconv.Itoa(total-rejected) + " 段通过复核，" + strconv.Itoa(rejected) + " 段未通过复核")
+			return
+		}
 		if rejected == total {
 			s.describe(strconv.Itoa(total) + " 段需要修订")
 			return

@@ -13,12 +13,17 @@ import (
 
 const (
 	maxCorrections   = 2
+	answerCountRule  = "/properties/issues/maxItems"
 	answerLengthRule = "/properties/issues/items/properties/text/maxLength"
 )
 
 func answerLengthError(e agent.Event) bool {
 	isAnswer := e.Tool == submitAnswer || e.Tool == "review_answer"
 	return isAnswer && e.ValidationRule == answerLengthRule
+}
+
+func answerCountMessage() string {
+	return "答复超过 " + strconv.Itoa(maxIssues) + " 段上限"
 }
 
 func answerLengthMessage() string {
@@ -48,11 +53,18 @@ var examples = map[string]string{
 
 // Resolve only paths from the trusted schema. Never echo arbitrary input keys or values.
 func parameterError(event agent.Event, params json.RawMessage) correction {
+	if event.ValidationRule == answerCountRule && (event.Tool == submitAnswer || event.Tool == "review_answer") {
+		return correction{
+			Error: event.Code, Field: "$.issues",
+			Message: answerCountMessage() + "。只保留与本次诉求直接相关的内容，删去扩展话题和重复建议，保留原事项编号，提交整稿。",
+			Example: json.RawMessage(examples[submitAnswer]),
+		}
+	}
 	if answerLengthError(event) {
 		return correction{
 			Error: event.Code, Field: "$.issues[].text",
 			Message: answerLengthMessage() + "。删去次要内容和重复总结，按独立结论拆分为多个短项，" +
-				"每项只引对应原文。保留原编号，新增项另编号，提交整稿。示例编号请替换。",
+				"每项只引对应原文。保留原编号，最多 " + strconv.Itoa(maxIssues) + " 项，已满时只精简原项。提交整稿。示例编号请替换。",
 			Example: json.RawMessage(`{"issues":[` +
 				`{"issue_id":"p1","status":"answered","text":"第一项结论。","citation_ids":["a"]},` +
 				`{"issue_id":"p2","status":"answered","text":"第二项结论。","citation_ids":["b"]}]}`),

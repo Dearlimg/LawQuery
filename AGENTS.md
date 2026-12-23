@@ -19,7 +19,9 @@ LawQuery 是面向中国大陆通用法律检索与咨询的毕业设计。Go/Gi
 
 ## Bad case
 
-- 2026-12-23 欠薪咨询 5 次提交中，3 次超过单段 600 字符，另 2 次进入复核但未通过，参数错误跨稿累计导致提前停止。修复后提示分项简答，已进入复核的提交重置参数错误计数，后续请求省略已替代的旧稿。见 TestLongDraftBetweenReviews、TestReviewerRepairIsLocalToClaim 和 TestAnswerLengthBoundary。按线上用量本地合成回放，未做真模型验证。
+- 2026-12-23 下午欠薪咨询，5 段、6 段两稿分别有 2 段未通过复核，后三稿两次超过 6 段、一次业务校验未记录细项。现将预审、内容修订、格式和引用纠错合计限制为初稿加一次修订。页面仅展示当前草稿，终态保留核实内容并提示缺口。见 TestWageFiveThenSixIssues、TestOneRevisionPreservesCheckedAnswer、internal/web/process.test.cjs 和 final-answer.test.cjs。合成回放，真模型效果待验。
+
+- 2026-12-23 欠薪咨询 5 次提交中，3 次超过单段 600 字符，另 2 次进入复核但未通过，参数错误跨稿累计导致提前停止。修复后提示分项简答，已进入复核的提交重置参数错误计数，后续请求省略已替代的旧稿。见 TestLongDraftSingleCorrection、TestReviewerRepairIsLocalToClaim 和 TestAnswerLengthBoundary。按线上用量本地合成回放，未做真模型验证。
 
 - 2026-12-22 类案调查曾在法规库反复检索，联网工具受预设办事主题限制。Agent 可自由检索官方站点和类案，按候选编号读正文，区分案例参考与法条。测试见 TestResearchUsesOnlyDeliveredSources、TestLiveCaseLeads。公开站点连通性、快照覆盖和模型对相似性的判断需分别验收。
 

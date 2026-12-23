@@ -18,6 +18,7 @@ func budgetStop(reason status.Code) bool {
 // A verifier belongs to a single turn. It never composes a revision. Only
 // submit_answer can publish a complete draft, in the order supplied by the model.
 type answerFeedback struct {
+	attempts int
 	service  *Service
 	state    *runState
 	matter   matterState
@@ -50,36 +51,32 @@ type verification struct {
 	Instruction string         `json:"instruction,omitempty"`
 }
 
-// A reviewed draft covers the entire answer. Drop superseded standalone
-// call/result pairs only from the model's view. A malformed revision must
-// never displace the last complete draft, its issue IDs or its findings.
-func compactDrafts(req agent.Request) agent.Request {
-	var reviewed, cloned bool
-	for i := len(req.Messages) - 2; i >= 0; i-- {
-		msg, reply := req.Messages[i], req.Messages[i+1]
-		if msg.Role != agent.RoleAssistant || len(msg.ToolCalls) != 1 {
-			continue
+// Preview and submission share one initial draft and one correction, including
+// schema failures that never reach prepareAnswer. Retrieval and verifier calls
+// do not consume an answer attempt.
+const maxAnswerAttempts = 2
+
+func (h *turnHooks) limitAnswers(f *answerFeedback, stop context.CancelFunc) {
+	h.before = append(h.before, func(req agent.Request) agent.Request {
+		if f.attempts > 0 {
+			req.Tools = slices.DeleteFunc(slices.Clone(req.Tools), func(t agent.Definition) bool { return t.Name == "review_answer" })
 		}
-		call := msg.ToolCalls[0]
-		if call.Function.Name != submitAnswer && call.Function.Name != "review_answer" {
-			continue
+		return req
+	})
+	h.events = append(h.events, func(e agent.Event) {
+		if e.Kind != agent.EventTool || (e.Tool != submitAnswer && e.Tool != "review_answer") {
+			return
 		}
-		if reply.Role != agent.RoleTool || reply.ToolCallID != call.ID {
-			continue
+		f.attempts++
+		if f.attempts < maxAnswerAttempts {
+			return
 		}
-		if !reviewed {
-			var report verification
-			reviewed = json.Unmarshal([]byte(reply.Content), &report) == nil && report.Findings != nil
-			continue
+		switch e.Code {
+		case status.NeedsReview, status.InvalidArguments, status.InvalidCitation, status.TerminalMustBeAlone, status.ToolFailed:
+			h.reason = status.TerminalRejected
+			stop()
 		}
-		if !cloned {
-			req.Messages = slices.Clone(req.Messages)
-			cloned = true
-		}
-		req.Messages = slices.Delete(req.Messages, i, i+2)
-		i--
-	}
-	return req
+	})
 }
 
 func (f *answerFeedback) preview(ctx context.Context, raw json.RawMessage, used agent.Result) agent.ToolCheck {
@@ -123,7 +120,7 @@ func (f *answerFeedback) check(ctx context.Context, raw json.RawMessage, used ag
 		if final && usage.StopReason == status.Completed {
 			f.fallback = safe
 		}
-		report.Instruction = "请自行补查、修订或说明缺口。按原 issue_id 重新提交整份答复，保留已核实内容，勿提交局部补丁。"
+		report.Instruction = "仅剩一次提交。只修订未通过的内容，保留原 issue_id 和已通过段落，提交整稿。最多 " + strconv.Itoa(maxIssues) + " 项，已满时在原项内删减或说明缺口，不要新增事项。"
 	}
 	for index, id := range f.required {
 		report.Findings = append(report.Findings, issueFinding{Index: index, ID: id, Verdict: "accepted"})
@@ -132,7 +129,7 @@ func (f *answerFeedback) check(ctx context.Context, raw json.RawMessage, used ag
 		item := &report.Findings[claim.Index]
 		item.Verdict = "unverified"
 		if len(claim.IDs) > 1 {
-			item.Reason = "本段未完成核验。请精简正文，有多个结论时拆分为短项，分别引用直接依据。"
+			item.Reason = "本段未完成核验。精简至有直接依据的核心结论，删除其余推断和无关引用。"
 		}
 	}
 	for _, j := range checked.Checks {

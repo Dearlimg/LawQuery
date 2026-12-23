@@ -31,7 +31,8 @@ type runState struct {
 	audit    *validationAudit
 	feedback *answerFeedback
 
-	partial []Issue
+	answerRule string
+	partial    []Issue
 	webSession
 	question     string
 	source       Corpus
@@ -87,6 +88,9 @@ func (s *runState) tools() []agent.Tool {
 		preview.Definition.Description = "可选预审完整候选答复，返回分项反馈，不发布。单独调用。通过后仍须 submit_answer。"
 		preview.Check = s.feedback.preview
 		preview.Run = func(_ context.Context, raw json.RawMessage) (json.RawMessage, error) {
+			if s.feedback.attempts > 0 {
+				return nil, s.invalidAnswer("preview_repeated", "issues", "仅初稿可预审，修订请直接提交。")
+			}
 			return s.prepareAnswer(raw, false)
 		}
 		tools = append(tools, preview)
@@ -338,7 +342,14 @@ func (s *runState) submit(_ context.Context, args json.RawMessage) (json.RawMess
 	return s.prepareAnswer(args, true)
 }
 
+// Record only fixed rule names. Hints may include model-provided issue IDs.
+func (s *runState) invalidAnswer(rule, path, message string) agent.Rejection {
+	s.answerRule = rule
+	return invalidParam(path, message)
+}
+
 func (s *runState) prepareAnswer(args json.RawMessage, final bool) (json.RawMessage, error) {
+	s.answerRule = ""
 	var input struct {
 		MemorySuggestion *MemorySuggestion `json:"memory_suggestion"`
 		Note             string            `json:"note"`
@@ -370,7 +381,7 @@ func (s *runState) prepareAnswer(args json.RawMessage, final bool) (json.RawMess
 			id = "p" + strconv.Itoa(i+1)
 		}
 		if seen[id] {
-			return nil, invalidParam("issues[].issue_id", "issue_id 必须各不相同。")
+			return nil, s.invalidAnswer("duplicate_issue_id", "issues[].issue_id", "issue_id 必须各不相同。")
 		}
 		ids[i] = id
 		seen[id] = true
@@ -383,23 +394,23 @@ func (s *runState) prepareAnswer(args json.RawMessage, final bool) (json.RawMess
 			}
 		}
 		if len(omitted) > 0 {
-			return nil, invalidParam("issues[].issue_id", "issue_id 缺少事项 "+strings.Join(omitted, "、")+"。请保留原编号，提交含通过项和明确缺口的完整答复。")
+			return nil, s.invalidAnswer("missing_issue_id", "issues[].issue_id", "issue_id 缺少事项 "+strings.Join(omitted, "、")+"。请保留原编号，提交含通过项和明确缺口的完整答复。")
 		}
 	}
 	for index, submitted := range input.Issues {
 		item := submitted.Issue
 		if len(item.WebIDs) > 0 && item.Status != status.Guidance {
-			return nil, invalidParam("web_ids", "官网资料请单独用 guidance 引用，法律主张只引法条。")
+			return nil, s.invalidAnswer("web_status", "web_ids", "官网资料请单独用 guidance 引用，法律主张只引法条。")
 		}
 		if item.Status == status.Guidance {
 			for _, id := range item.WebIDs {
 				if _, ok := s.opened[id]; !ok {
-					return nil, invalidParam("web_ids", "请先 open_page，使用返回的正文片段 id。")
+					return nil, s.invalidAnswer("unread_web_id", "web_ids", "请先 open_page，使用返回的正文片段 id。")
 				}
 			}
 			for _, id := range item.CitationIDs {
 				if !s.read[id] || s.byID[id].DocumentType != corpus.DocumentCase {
-					return nil, invalidParam("citation_ids", "guidance 的 citation_ids 只填本轮已读案例编号，网页片段填 web_ids。")
+					return nil, s.invalidAnswer("invalid_case_id", "citation_ids", "guidance 的 citation_ids 只填本轮已读案例编号，网页片段填 web_ids。")
 				}
 			}
 		} else if item.Status != status.Answered {
@@ -421,14 +432,14 @@ func (s *runState) prepareAnswer(args json.RawMessage, final bool) (json.RawMess
 				continue
 			}
 			if !validText(item.Text, maxIssueRunes) {
-				return nil, invalidParam("issues[].text", "text 请提供非空段落正文。")
+				return nil, s.invalidAnswer("invalid_issue_text", "issues[].text", "text 请提供非空段落正文。")
 			}
 		case status.NeedsClarification, status.OutOfScope, status.Guidance:
 			if item.Status == status.Guidance && s.feedback == nil {
-				return nil, invalidParam("issues[].status", "guidance 需要复核工具。")
+				return nil, s.invalidAnswer("guidance_status", "issues[].status", "guidance 需要复核工具。")
 			}
 			if !validText(item.Text, maxIssueRunes) {
-				return nil, invalidParam("issues[].text", "text 请提供非空段落正文。")
+				return nil, s.invalidAnswer("invalid_issue_text", "issues[].text", "text 请提供非空段落正文。")
 			}
 		case status.NeedsReview, status.InsufficientEvidence:
 			if item.Text == "" || s.feedback == nil {
@@ -438,7 +449,7 @@ func (s *runState) prepareAnswer(args json.RawMessage, final bool) (json.RawMess
 					item.Text = uncheckedNotice
 				}
 			} else if !validText(item.Text, maxIssueRunes) {
-				return nil, invalidParam("issues[].text", "text 请提供非空段落正文。")
+				return nil, s.invalidAnswer("invalid_issue_text", "issues[].text", "text 请提供非空段落正文。")
 			}
 		default:
 			return nil, agent.Rejection{Code: status.InvalidArguments}
@@ -446,7 +457,7 @@ func (s *runState) prepareAnswer(args json.RawMessage, final bool) (json.RawMess
 		for _, id := range submitted.CalculationIDs {
 			computed, exists := s.calculations[id]
 			if !exists || computed.IssueID != submitted.IssueID || item.Status != status.Answered {
-				return nil, invalidParam("issues[].calculation_ids", "calculation_ids 仅用本事项已返回的计算编号。")
+				return nil, s.invalidAnswer("invalid_calculation_id", "issues[].calculation_ids", "calculation_ids 仅用本事项已返回的计算编号。")
 			}
 			item.Text += "\n\n" + computed.display()
 		}

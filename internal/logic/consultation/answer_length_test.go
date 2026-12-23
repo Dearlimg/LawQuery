@@ -34,36 +34,20 @@ func lookupBatch(articles ...int) agent.Response {
 	return resp
 }
 
-// Reproduce alternating text/maxLength failures and valid submissions sent
-// back by the verifier. The third long draft must still be repairable.
-func TestLongDraftBetweenReviews(t *testing.T) {
+// A length error consumes the same retry as a failed review.
+func TestLongDraftSingleCorrection(t *testing.T) {
 	const draft = `{"issues":[{"issue_id":"p1","status":"answered","text":"TEXT","citation_ids":["2","3","4","5","6","7"]}]}`
 	long := strings.Replace(draft, "TEXT", strings.Repeat("字", maxIssueRunes)+"长", 1)
-	const rejected = `{"checks":[{"index":0,"verdict":"question","quotes":[],"facts":[]}]}`
 	const final = `{"issues":[
 		{"issue_id":"p1","status":"answered","text":"合成测试内容。","citation_ids":["2"]},
 		{"issue_id":"p2","status":"guidance","text":"建议保留记录。","citation_ids":[]}]}`
 	responses := []agent.Response{
 		lookupBatch(1, 2, 3), lookupBatch(4, 5, 6), lookupBatch(7, 8),
 		invoke("long1", submitAnswer, long),
-		invoke("short1", submitAnswer, strings.Replace(draft, "TEXT", "推断一", 1)),
-		invoke("reject1", "review_issues", rejected),
-		invoke("retry1", "review_issues", rejected),
-		invoke("read1", getEvidence, `{"ids":["2","3","4"]}`),
-		invoke("read2", getEvidence, `{"ids":["5","6","7"]}`),
-		invoke("long2", submitAnswer, long),
-		invoke("short2", submitAnswer, strings.Replace(draft, "TEXT", "推断二", 1)),
-		invoke("reject2", "review_issues", rejected),
-		invoke("retry2", "review_issues", rejected),
-		invoke("long3", submitAnswer, long),
 		invoke("final", submitAnswer, final),
 		invoke("ok", "review_issues", `{"checks":[
 			{"index":0,"verdict":"rule","quotes":[{"id":"2","quote":"合成测试"}],"facts":[]},
 			{"index":1,"verdict":"question","quotes":[],"facts":[]}]}`),
-	}
-	// Measured aggregate usage for the first fourteen calls, including verifier retries.
-	for i, n := range []int{3651, 4074, 4651, 5328, 5910, 2602, 2428, 5644, 5844, 6741, 7295, 2548, 2408, 7856} {
-		responses[i].TotalTokens = n
 	}
 	model := streamModelFunc(func(_ context.Context, req agent.Request, emit func(agent.Chunk)) (agent.Response, error) {
 		if len(responses) == 0 {
@@ -76,18 +60,6 @@ func TestLongDraftBetweenReviews(t *testing.T) {
 		if strings.HasPrefix(last.ToolCallID, "long") {
 			if !strings.Contains(last.Content, "拆分") || !strings.Contains(last.Content, "600") {
 				t.Errorf("missing length correction: %s", last.Content)
-			}
-		}
-		if call.ID == "long3" {
-			history := exchangeText(req)
-			if includes(history, "推断一", "long1", "long2") || !strings.Contains(history, "推断二") {
-				t.Error("expected only the latest reviewed draft")
-			}
-			if last.ToolCallID != "short2" || !strings.Contains(history, "合成测试内容") {
-				t.Error("lost latest findings or evidence")
-			}
-			if !strings.Contains(last.Content, "拆分") {
-				t.Error("missing guidance on revising an unverified multi-source paragraph")
 			}
 		}
 		emit(agent.Chunk{ToolCallID: call.ID, ToolName: call.Function.Name, ArgumentsDelta: call.Function.Arguments})
@@ -120,7 +92,7 @@ func TestLongDraftBetweenReviews(t *testing.T) {
 			failures++
 		}
 	}
-	if failures != 3 {
+	if failures != 1 {
 		t.Fatal("missing length diagnostics", failures)
 	}
 }
@@ -195,7 +167,7 @@ func TestAnswerLengthBoundary(t *testing.T) {
 				}
 				return
 			}
-			if r.StopReason != status.ToolCorrectionLimit || attempts != maxCorrections+1 {
+			if r.StopReason != status.TerminalRejected || attempts != 2 {
 				t.Fatal(r.StopReason, attempts)
 			}
 		})

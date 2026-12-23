@@ -275,13 +275,16 @@ func (s *Service) run(ctx context.Context, input Input, history []Turn, progress
 		}
 		state.feedback.history = reviewHistory(turn.History)
 		turn.System[0].Content += "\n" + revisionPrompt
-		hooks.before = append(hooks.before, compactDrafts)
+		hooks.limitAnswers(state.feedback, stop)
 		hooks.reserves = append(hooks.reserves, state.feedback.reserve)
 	}
 	turn.Reserve = hooks.reserve
 	hooks.events = append(hooks.events, func(event agent.Event) {
 		if event.Kind == agent.EventFinish && hooks.reason != "" && ctx.Err() == nil {
 			event.Code = hooks.reason
+		}
+		if event.Kind == agent.EventTool && event.Code == status.InvalidArguments && event.ValidationRule == "" && (event.Tool == submitAnswer || event.Tool == "review_answer") {
+			event.ValidationRule = state.answerRule
 		}
 		logEvent(event)
 		state.observeActivity(event)
@@ -306,7 +309,10 @@ func (s *Service) run(ctx context.Context, input Input, history []Turn, progress
 	}
 	run := runner.RunTurn(runCtx, turn, hooks.observe, onChunk)
 	tokens = run.Tokens
-	if (hooks.reason == status.ToolCorrectionLimit || run.StopReason == status.ToolCorrectionLimit) && ctx.Err() == nil {
+	if hooks.reason != "" && ctx.Err() == nil {
+		run.StopReason = hooks.reason
+	}
+	if run.StopReason == status.ToolCorrectionLimit && ctx.Err() == nil && (state.feedback == nil || len(state.feedback.fallback) == 0) {
 		result.StopReason = status.ToolCorrectionLimit
 		return issue(result, status.NeedsReview, "工具参数多次校验失败，本轮已停止。请交由人工核对。"), status.OK
 	}

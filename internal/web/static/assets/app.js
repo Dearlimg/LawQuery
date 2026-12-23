@@ -497,7 +497,13 @@ function renderResult(turn, result, process) {
   }
   // Live completion and replay share the Agent's paragraph and citation order.
   const cited = new Set();
+  const notices = new Set();
   for (const issue of issues) {
+    if (issue.text && ['insufficient_evidence', 'needs_review'].includes(issue.status)) {
+      const key = issue.status + '\n' + issue.text;
+      if (notices.has(key)) continue;
+      notices.add(key);
+    }
     if (!issue.text || !['answered', 'guidance', 'needs_clarification', 'out_of_scope', 'insufficient_evidence', 'needs_review'].includes(issue.status)) {
       body.append(renderIssue(issue));
       continue;
@@ -625,8 +631,6 @@ class StreamView {
     this.usedParts = false;
     this.process = new ProcessView();
     this.answers = new Map();
-    this.liveStep = false;
-    this.draftHistory = [];
     this.pending = new Map();
     this.frame = 0;
 
@@ -650,13 +654,6 @@ class StreamView {
         }
         break;
       }
-      case 'start-step':
-        this.liveStep = true;
-        break;
-      case 'finish-step':
-        this.saveDraft();
-        this.liveStep = false;
-        break;
       case 'status':
         if (part.stage === 'safety' && part.label) {
           if (!this.safety) {
@@ -708,7 +705,10 @@ class StreamView {
     cancelAnimationFrame(this.frame);
     this.frame = 0;
     if (!this.pending.size) return;
-    if (!this.answers.size) renderProgress(this.turn, '正在生成答复', 'drafting');
+    if (!this.answers.size) {
+      renderProgress(this.turn, '正在生成答复', 'drafting');
+      this.drafts.append(element('small', 'draft-label', '草稿 · 正在核对依据'));
+    }
     for (const [index, delta] of this.pending) {
       let text = this.answers.get(index);
       if (!text) {
@@ -716,7 +716,7 @@ class StreamView {
         text = document.createTextNode('');
         const body = element('div', 'issue-text');
         body.append(text);
-        block.append(element('small', 'draft-label', '草稿 · 正在核对依据'), body);
+        block.append(body);
         this.drafts.append(block);
         this.answers.set(index, text);
       }
@@ -724,29 +724,6 @@ class StreamView {
     }
     this.pending.clear();
     maybeScroll();
-  }
-
-  saveDraft() {
-    if (!this.liveStep) return;
-    this.flush();
-    const text = [...this.answers].sort(([a], [b]) => a - b)
-      .map(([, node]) => node.data.trim()).filter(Boolean).join('\n\n');
-    if (text && this.draftHistory.at(-1) !== text) this.draftHistory.push(text);
-  }
-
-  showDraftHistory() {
-    if (!this.draftHistory.length) return;
-    const details = element('details', 'research-details draft-history');
-    const summary = element('summary');
-    summary.append(icon('chevron'), document.createTextNode('生成草稿 · ' + this.draftHistory.length + ' 版'));
-    details.append(summary, element('p', 'draft-warning', '草稿可能包含错误或已删除的推断，仅供对照。请以最终答复和引用原文为准。'));
-    for (const [index, text] of this.draftHistory.entries()) {
-      const draft = element('div', 'draft-version');
-      if (this.draftHistory.length > 1) draft.append(element('small', '', '草稿 ' + (index + 1)));
-      draft.append(element('p', 'response-text', text));
-      details.append(draft);
-    }
-    this.turn.content.append(details);
   }
 
   resetDrafts() {
@@ -1205,7 +1182,6 @@ async function finishRequest(request, view, code, data) {
   if (resultAvailable(data)) {
     const processFocus = view.process.root.contains(document.activeElement);
     renderResult(turn, data, view.process);
-    if (!isCancelled(data) && !request.cancelling) view.showDraftHistory();
     if (processFocus) view.process.root.querySelector('summary').focus({ preventScroll: true });
     maybeScroll();
     if (workspaceSession && !accountMode) {

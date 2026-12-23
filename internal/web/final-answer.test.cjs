@@ -41,7 +41,8 @@ test('Agent order, gaps and inline sources survive stream completion and replay'
       turns.push({ message: '测试问题', result: answer });
       const parts = [
         { type: 'start-step' }, { type: 'text-delta', delta: '被退回的草稿' },
-        { type: 'finish-step' }, { type: 'text-reset' }, { type: 'finish' },
+        { type: 'finish-step' }, { type: 'text-reset' },
+        { type: 'start-step' }, { type: 'text-delta', delta: '修订稿' }, { type: 'finish-step' }, { type: 'finish' },
       ];
       const frames = parts.map((part, i) => 'id: ' + (i + 1) + '\ndata: ' + JSON.stringify(part) + '\n\n');
       const body = frames.join('') + 'event: result\ndata: ' + JSON.stringify(envelope(answer)) + '\n\ndata: [DONE]\n\n';
@@ -54,7 +55,8 @@ test('Agent order, gaps and inline sources survive stream completion and replay'
       if (replay) await page.reload();
       const body = page.locator('.answer-body');
       assert.equal(await body.textContent(), '先整理材料。先确认。甲。1地址未核实。乙。2期限待查。丙。1');
-      assert.equal(await page.locator('.draft-history').count(), replay ? 0 : 1);
+      assert.equal(await page.locator('.draft-history').count(), 0);
+      assert.doesNotMatch(await page.locator('body').textContent(), /被退回的草稿|修订稿|生成草稿/);
       await body.locator('.citation-marker').last().click();
       assert.match(await page.locator('dialog[open]').textContent(), /原文甲/);
       await page.keyboard.press('Escape');

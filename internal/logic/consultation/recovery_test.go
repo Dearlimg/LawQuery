@@ -68,6 +68,12 @@ func TestWageRecovery(t *testing.T) {
 				history = []Turn{{Message: question, Result: Result{Route: RouteAgent, Status: status.InsufficientEvidence}}}
 			}
 			r, code := New(model, source, limits, nil).WithApplicabilityReview().Run(t.Context(), input, history)
+			if mode == "rejected" {
+				if calls != 3 || code != status.OK || r.Status != status.RetrievalOnly || r.StopReason != status.TerminalRejected || strings.Contains(r.Issues[0].Text, "无效引用") {
+					t.Fatal(calls, r)
+				}
+				return
+			}
 			if mode == "limited" || mode == "failedReview" {
 				if r.Status == status.Answered || len(r.Citations) > 0 || mode == "failedReview" && calls != 5 {
 					t.Fatal(calls, r)

@@ -95,6 +95,14 @@ test('live activities, results, interruption and historical replay', async t => 
     part({ type: 'reasoning-delta', delta: '内部推理' });
     activity({ index: 6, kind: 'model', state: 'running' });
     await trace.getByText('正在思考').waitFor();
+    part({ type: 'start-step' });
+    part({ type: 'text-delta', issueIndex: 0, delta: '首段待核实' });
+    part({ type: 'text-delta', issueIndex: 1, delta: '次段待核实' });
+    await page.getByText('次段待核实').waitFor();
+    assert.equal(await page.locator('.draft-label').count(), 1);
+    part({ type: 'finish-step' });
+    part({ type: 'text-reset' });
+    await page.getByText('首段待核实').waitFor({ state: 'detached' });
     assert.equal(await rows.count(), 7);
     assert.equal(await page.locator('.answer-body').count(), 0);
     assert.doesNotMatch(await trace.textContent(), /内部推理|无效链接/);
@@ -126,6 +134,16 @@ test('live activities, results, interruption and historical replay', async t => 
       assert.match(await page.locator('dialog[open]').textContent(), /模拟原文/);
       await page.keyboard.press('Escape');
     }
+    await start();
+    const partial = { ...answer, stop_reason: 'terminal_rejected', issues: [
+      answer.issues[0], { status: 'insufficient_evidence', text: '这部分尚未核实。' },
+      { status: 'insufficient_evidence', text: '这部分尚未核实。' },
+    ] };
+    stream.end('event: result\ndata: ' + envelope(partial) + '\n\n');
+    const gaps = page.getByText('这部分尚未核实。', { exact: true });
+    await gaps.first().waitFor();
+    assert.equal(await gaps.count(), 1);
+    assert.match(await trace.locator(':scope > summary').textContent(), /部分已核实/);
     await start();
     activity({ index: 0, kind: 'web_search', state: 'unavailable', summary: '未获得可核对的官方网页' });
     activity({ index: 1, kind: 'submit_answer', state: 'failed', summary: '单段答复超过 600 个字符' });

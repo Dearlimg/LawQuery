@@ -109,7 +109,7 @@ func answerSchema(signedIn, reviewed bool) schema {
 	if reviewed {
 		part["properties"].(schema)["web_ids"] = identifiers("guidance 引用 open_page 已读片段编号", 0, 3)
 	}
-	issues := list("按展示顺序提交整稿，不同结论和建议分项填写", part, maxIssues)
+	issues := list("按展示顺序提交整稿，最多 "+strconv.Itoa(maxIssues)+" 项，超出时删减次要内容", part, maxIssues)
 	issues["minItems"] = 1
 	params := schema{"issues": issues, "note": schema{"type": "string", "description": "可选事项摘要", "maxLength": maxEventRunes}}
 	if signedIn {
