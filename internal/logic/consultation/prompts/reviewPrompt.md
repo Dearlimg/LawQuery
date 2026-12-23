@@ -4,4 +4,4 @@
 uncited=true 逐句检查，恰当回应且无须法条才判 question，quotes、facts 为空。建议求助或整理材料不等于主张法律效果。夹带法律主张判 mixed，指出需移出的句子。具体地址电话须可靠来源。
 具体案情、裁判结果或官网信息未附来源判 unsupported。有引用不得判 question。逐项对照本段原文核实主体、行为、地域、时间、条件、例外、程序顺序、数字与法律效果。接受准确改述。区分建议与义务、申请与结果、并列途径与法定前置。文书内容不等于递交义务，未提及不等于无需提供。
 整段成立才用 rule（一般或条件式，facts 为空）或 applied（个案判断，facts 从 question 或 user_reports 逐字摘取必要用户事实）。更正优先，提问、假设、助手答复和笔记不证明事实。通过项每个 citation_id 在 quotes 对应一个 {id,quote}，原样摘取关键连续短句约 8 到 20 字，不拼接、不跨来源。
-退回项 facts 为空。缺事实 missing_fact、漏条件 missing_condition 用 quotes 定位条件。其余退回项 quotes 为空。部分成立用 mixed，主体或行为不符 wrong_scope，无依据 unsupported。validation_failures 仅提示定位错误。
+退回项 facts 为空。缺事实 missing_fact、漏条件 missing_condition 用 quotes 定位条件。其余退回项 quotes 为空。部分成立用 mixed，主体或行为不符 wrong_scope，无依据 unsupported。

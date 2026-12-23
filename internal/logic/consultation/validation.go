@@ -2,7 +2,6 @@ package consultation
 
 import (
 	"log/slog"
-	"slices"
 
 	"LawQuery/internal/status"
 )
@@ -12,7 +11,6 @@ import (
 type validationAudit struct {
 	logger       *slog.Logger
 	runID, phase string
-	failures     []string
 }
 
 func (a *validationAudit) setPhase(phase string) {
@@ -24,9 +22,6 @@ func (a *validationAudit) setPhase(phase string) {
 func (a *validationAudit) record(index int, rule string, count int, quotes ...int) {
 	if a == nil {
 		return
-	}
-	if rule != "accepted" && !slices.Contains(a.failures, rule) {
-		a.failures = append(a.failures, rule)
 	}
 	if a.logger != nil {
 		n := 0

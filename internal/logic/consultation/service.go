@@ -275,6 +275,7 @@ func (s *Service) run(ctx context.Context, input Input, history []Turn, progress
 		}
 		state.feedback.history = reviewHistory(turn.History)
 		turn.System[0].Content += "\n" + revisionPrompt
+		hooks.before = append(hooks.before, compactDrafts)
 		hooks.reserves = append(hooks.reserves, state.feedback.reserve)
 	}
 	turn.Reserve = hooks.reserve
@@ -337,7 +338,7 @@ func (s *Service) run(ctx context.Context, input Input, history []Turn, progress
 				reviewCode = status.OK
 				answer.Issues = state.partial
 			}
-			state.endActivity(reviewCode, time.Since(reviewStarted))
+			state.endActivity(agent.Event{Code: reviewCode, Duration: time.Since(reviewStarted)})
 		}
 	case budgetStop(run.StopReason) || run.StopReason == status.TerminalRejected:
 		answer.Issues = state.partial

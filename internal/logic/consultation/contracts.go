@@ -2,6 +2,7 @@ package consultation
 
 import (
 	"encoding/json"
+	"strconv"
 
 	"LawQuery/internal/logic/agent"
 	"LawQuery/internal/status"
@@ -93,10 +94,13 @@ func answerSchema(signedIn, reviewed bool) schema {
 		states = append(states, string(status.Guidance))
 	}
 	part := object(schema{
-		"issue_id":        textParam("稳定事项编号，初次可省略", maxIssueIDRunes),
-		"topic":           choice("可选主题", "labor", "injury", "rental", "contract", "family", "inheritance", "property", "personality", "civil_general", "tort"),
-		"status":          choice("本段答复状态", states...),
-		"text":            schema{"type": "string", "description": "本段面向用户的内容", "maxLength": maxIssueRunes},
+		"issue_id": textParam("稳定事项编号，初次可省略", maxIssueIDRunes),
+		"topic":    choice("可选主题", "labor", "injury", "rental", "contract", "family", "inheritance", "property", "personality", "civil_general", "tort"),
+		"status":   choice("本段答复状态", states...),
+		"text": schema{
+			"type": "string", "maxLength": maxIssueRunes,
+			"description": "一个步骤或结论，通常控制在 120 字内，最多 " + strconv.Itoa(maxIssueRunes) + " 个字符",
+		},
 		"citation_ids":    identifiers("answered 引法条，guidance 可引已读案例，其他填 []", 0, maxCitations),
 		"calculation_ids": identifiers("本事项计算结果 ID", 0, maxCalculations),
 		"gap": choice("缺少的依据类别", "other_costs", "inspection_fee", "court_fee", "legal_aid", "materials",
@@ -105,7 +109,7 @@ func answerSchema(signedIn, reviewed bool) schema {
 	if reviewed {
 		part["properties"].(schema)["web_ids"] = identifiers("guidance 引用 open_page 已读片段编号", 0, 3)
 	}
-	issues := list("按展示顺序提交完整答复", part, maxIssues)
+	issues := list("按展示顺序提交整稿，不同结论和建议分项填写", part, maxIssues)
 	issues["minItems"] = 1
 	params := schema{"issues": issues, "note": schema{"type": "string", "description": "可选事项摘要", "maxLength": maxEventRunes}}
 	if signedIn {

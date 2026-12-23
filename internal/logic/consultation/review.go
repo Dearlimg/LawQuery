@@ -20,6 +20,7 @@ const (
 )
 
 type reviewClaim struct {
+	Retry     string   `json:"validation_failure,omitempty"`
 	Reference bool     `json:"reference,omitempty"`
 	Question  bool     `json:"uncited,omitempty"`
 	Index     int      `json:"index"`
@@ -320,6 +321,13 @@ func (in *reviewInput) collect(sent []reviewClaim, batch judgments, checked *jud
 		in.audit.record(claim.Index, reason, len(claim.IDs), len(j.Quotes))
 		positive := slices.Contains([]string{"rule", "applied", "reference", "question"}, j.Verdict)
 		if count != 1 || (positive && reason != "accepted") {
+			claim.Retry = reason
+			switch reason {
+			case "missing_facts":
+				claim.Retry += "，applied 须摘录用户原话，只有一般规则才用 rule，缺必要事实请退回。"
+			case "invalid_verdict":
+				claim.Retry += "，question 仅限 uncited=true，reference 仅限 reference=true。无法证实请退回。"
+			}
 			retry = append(retry, claim)
 			continue
 		}
@@ -426,9 +434,6 @@ func (s *Service) review(
 			pending = append(pending, c)
 		}
 		input.Claims = pending
-		if len(retry) > 0 && input.audit != nil {
-			input.Feedback = input.audit.failures
-		}
 	}
 	for _, pending := range input.Claims {
 		input.audit.record(pending.Index, "unverified", len(pending.IDs))

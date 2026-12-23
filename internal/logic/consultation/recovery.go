@@ -50,6 +50,38 @@ type verification struct {
 	Instruction string         `json:"instruction,omitempty"`
 }
 
+// A reviewed draft covers the entire answer. Drop superseded standalone
+// call/result pairs only from the model's view. A malformed revision must
+// never displace the last complete draft, its issue IDs or its findings.
+func compactDrafts(req agent.Request) agent.Request {
+	var reviewed, cloned bool
+	for i := len(req.Messages) - 2; i >= 0; i-- {
+		msg, reply := req.Messages[i], req.Messages[i+1]
+		if msg.Role != agent.RoleAssistant || len(msg.ToolCalls) != 1 {
+			continue
+		}
+		call := msg.ToolCalls[0]
+		if call.Function.Name != submitAnswer && call.Function.Name != "review_answer" {
+			continue
+		}
+		if reply.Role != agent.RoleTool || reply.ToolCallID != call.ID {
+			continue
+		}
+		if !reviewed {
+			var report verification
+			reviewed = json.Unmarshal([]byte(reply.Content), &report) == nil && report.Findings != nil
+			continue
+		}
+		if !cloned {
+			req.Messages = slices.Clone(req.Messages)
+			cloned = true
+		}
+		req.Messages = slices.Delete(req.Messages, i, i+2)
+		i--
+	}
+	return req
+}
+
 func (f *answerFeedback) preview(ctx context.Context, raw json.RawMessage, used agent.Result) agent.ToolCheck {
 	return f.check(ctx, raw, used, false)
 }
@@ -97,7 +129,11 @@ func (f *answerFeedback) check(ctx context.Context, raw json.RawMessage, used ag
 		report.Findings = append(report.Findings, issueFinding{Index: index, ID: id, Verdict: "accepted"})
 	}
 	for _, claim := range rejected {
-		report.Findings[claim.Index].Verdict = "unverified"
+		item := &report.Findings[claim.Index]
+		item.Verdict = "unverified"
+		if len(claim.IDs) > 1 {
+			item.Reason = "本段未完成核验。请精简正文，有多个结论时拆分为短项，分别引用直接依据。"
+		}
 	}
 	for _, j := range checked.Checks {
 		item := &report.Findings[j.Index]

@@ -32,7 +32,7 @@ type streamCall struct {
 type draftIssue struct {
 	text    strings.Builder
 	pending string
-	bytes   int
+	runes   int
 }
 
 func newStreamBridge(emit *Emitter) *streamBridge {
@@ -72,8 +72,8 @@ func (b *streamBridge) onChunk(chunk agent.Chunk) {
 			draft = new(draftIssue)
 			b.preview[delta.IssueIndex] = draft
 		}
-		draft.bytes += len(delta.Text)
-		if draft.bytes > maxIssueRunes*utf8.UTFMax {
+		draft.runes += utf8.RuneCountInString(delta.Text)
+		if draft.runes > maxIssueRunes {
 			continue
 		}
 		text := draft.pending + delta.Text
@@ -115,7 +115,7 @@ func (b *streamBridge) onEvent(event agent.Event) {
 	case agent.EventModel:
 		for _, index := range slices.Sorted(maps.Keys(b.preview)) {
 			draft := b.preview[index]
-			if draft.bytes <= maxIssueRunes*utf8.UTFMax {
+			if draft.runes <= maxIssueRunes {
 				b.writePreview(index, draft, draft.pending)
 			}
 			draft.pending = ""

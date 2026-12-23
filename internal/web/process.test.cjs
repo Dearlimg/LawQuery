@@ -128,7 +128,9 @@ test('live activities, results, interruption and historical replay', async t => 
     }
     await start();
     activity({ index: 0, kind: 'web_search', state: 'unavailable', summary: '未获得可核对的官方网页' });
-    activity({ index: 1, kind: 'model', state: 'running' });
+    activity({ index: 1, kind: 'submit_answer', state: 'failed', summary: '单段答复超过 600 个字符' });
+    await trace.getByText('单段答复超过 600 个字符').waitFor();
+    activity({ index: 2, kind: 'model', state: 'running' });
     await trace.getByText('正在思考').waitFor();
     stream.end('event: result\ndata: ' + envelope({ run_id: 'cancel', route: 'agent', status: 'cancelled' }) + '\n\n');
     await page.getByText('已停止本次请求。', { exact: true }).first().waitFor({ state: 'attached' });

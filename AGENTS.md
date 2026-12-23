@@ -19,6 +19,8 @@ LawQuery 是面向中国大陆通用法律检索与咨询的毕业设计。Go/Gi
 
 ## Bad case
 
+- 2026-12-23 欠薪咨询 5 次提交中，3 次超过单段 600 字符，另 2 次进入复核但未通过，参数错误跨稿累计导致提前停止。修复后提示分项简答，已进入复核的提交重置参数错误计数，后续请求省略已替代的旧稿。见 TestLongDraftBetweenReviews、TestReviewerRepairIsLocalToClaim 和 TestAnswerLengthBoundary。按线上用量本地合成回放，未做真模型验证。
+
 - 2026-12-22 类案调查曾在法规库反复检索，联网工具受预设办事主题限制。Agent 可自由检索官方站点和类案，按候选编号读正文，区分案例参考与法条。测试见 TestResearchUsesOnlyDeliveredSources、TestLiveCaseLeads。公开站点连通性、快照覆盖和模型对相似性的判断需分别验收。
 
 - 2026-12-16 欠薪追问中，回顾只复述问题，成因分析被拒答且通过复核。由 Agent 结合对话判断范围与回顾重点，复核时区分用户自述、助手建议和可能性分析。按整稿检查最新诉求，反馈交回同一轮修订。回归见 TestMixedContractWithClarification、TestReviewReusesOnlyUnchangedCitedParagraph。真模型效果待实测。

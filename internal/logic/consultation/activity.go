@@ -2,7 +2,6 @@ package consultation
 
 import (
 	"strconv"
-	"time"
 
 	"LawQuery/internal/logic/agent"
 	"LawQuery/internal/status"
@@ -46,7 +45,7 @@ func (s *runState) observeActivity(event agent.Event) {
 			s.beginActivity("tool")
 		}
 	case agent.EventModel, agent.EventTool:
-		s.endActivity(event.Code, event.Duration)
+		s.endActivity(event)
 	}
 }
 
@@ -77,13 +76,13 @@ func (s *runState) publishActivity(step Activity) {
 	}
 }
 
-func (s *runState) endActivity(code status.Code, duration time.Duration) {
+func (s *runState) endActivity(event agent.Event) {
 	step := s.currentActivity()
 	if step == nil {
 		return
 	}
-	step.DurationMS = duration.Milliseconds()
-	switch code {
+	step.DurationMS = event.Duration.Milliseconds()
+	switch event.Code {
 	case status.OK:
 		step.State = StateDone
 		if (step.Kind == "web_search" || step.Kind == openPage) && len(step.Links) == 0 {
@@ -96,13 +95,16 @@ func (s *runState) endActivity(code status.Code, duration time.Duration) {
 	default:
 		step.State = StateFailed
 		step.Hits, step.Links = []Hit{}, []PublicLink{}
-		step.Summary = activityError(code)
+		step.Summary = activityError(event)
 	}
 	s.publishActivity(*step)
 }
 
-func activityError(code status.Code) string {
-	switch code {
+func activityError(event agent.Event) string {
+	if answerLengthError(event) {
+		return answerLengthMessage()
+	}
+	switch event.Code {
 	case status.InvalidCitation:
 		return "引用未通过校验"
 	case status.InvalidArguments, status.TerminalMustBeAlone, status.InvalidModelOutput:
