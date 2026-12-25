@@ -8,16 +8,20 @@ research.md 说明类案比较与检索隐私。referenceReview.md 仅在复核�
 
 ## 复核与整稿修订
 
-- 一般答复以 300 字内为目标，每项建议 120 字内。工具和流式预览按 Unicode 码点执行每项 600 字符上限。超长时提示拆分并重新提交整稿，禁止截断正文后直接发布。
-- 同轮最多初稿和一次修订。预审、提交、输出格式错误和引用错误共用两次机会。预审只向初稿开放。检索和复核员补核各自受原预算限制。第二次提交仍有缺口时，保留已独立核实的段落及引用，未通过段落改为缺口提示。修订稿格式无效时可回到上一次正式提交中已核实的内容。预审稿不能直接发布。
+- 一般答复以 300 字左右为目标，每项建议 120 字内。工具和流式预览按 Unicode 码点执行每项 600 字符上限。超长时提示拆分并重新提交整稿，禁止截断正文后直接发布。
+- 用户问怎么办时，优先提供能独立照做的准备步骤或沟通文本。无引用可省略 citation_ids。法律途径按事项提交已读法条，guidance 只附已读法条时也走法律复核。无引用的建议、追问和缺口须通过语义复核。连续 3 轮查法库仍无任何候选时，暂时收起法条检索和读取工具，为实操建议留出预算。批量查询算一轮。
+- 首次提交或预审遇到参数错误可纠正一次。连续两次格式不合格即停止。进入内容校验后，初稿最多修订一次，连同格式纠错合计最多 3 次。部分引用无效时，立即复核其余段落，将引用错误和复核意见一起交给主 Agent。预审只向初稿开放且不能直接发布。全部调用共享原有时间、次数和 token 限额。
+- 修订仍有问题时，正文先展示通过项，保留具体澄清和缺口。程序生成的失败提示合并为一条。修订稿丢失所有实操建议和法律答复时，优先保留之前有实质内容的已核正式稿，不跨稿拼接。
 - 答复最多 6 项。达到上限时原位精简，保留原事项编号。日志通过 validation_rule 区分段数、段长、遗漏编号等错误，避免记录草稿和原始参数。
 - reviewPrompt.md 结合最新问题和事项记录复核回应质量与法律依据。优先保留待审段落与对应原文，预算允许时补入本稿已审段和近期脱敏问答摘录，整稿可见时评估任务完成度。既往答复只帮助理解上下文，不能证明用户事实或法律结论。复核只对本批待审编号给出判断。
 - 主模型在同一轮里自行选择预审、补查、澄清和提交。启用复核时加载 revision.md。该文件与 tools/submit.md 说明每次提交完整答复的要求。review_answer 仅反馈，submit_answer 通过复核才发布。修订按 issue_id 对应原事项，保留已确认信息并同步更新 note。拒答、缺口和追问等自由文本也须复核。
 - 工具参数结构、快照校验、原文送达、引文定位、计算与预算由 Go 实现。不要用关键词改写问题、固定法条排名、补写法律结论或删除模型已核实的段落。
-- 从日志按 run_id 关联 consultation validation 和 consultation result。按 phase、validation_rule 查看复核原因，用 evidence_gap_count 统计终态缺口。不要记录用户原文或草稿。
+- 从日志按 run_id 关联 consultation validation 和 consultation result。按 phase、validation_rule 查看复核原因。guidance_count 和 answered_count 分别记录终态建议和法律答复段数，withheld_count 记录省略段数，evidence_gap_count 只统计显示的缺口。不要记录用户原文或草稿。
 
 ## 回归
 
 在仓库根目录运行 go test ./... 和 go vet ./...。TestMixedContractWithClarification 使用模拟模型检查混合草稿重答与记忆追问。配置真实模型后，可设置 LAWQUERY_FOLLOWUP_PROBE=1 并运行 go test -tags live ./internal/logic/consultation -run TestLiveSemanticContrast -count=1 检查语义对照。该测试会调用模型服务。
 
 检索示例在 retrieval.md。新增工具须更新 contracts.go 中的参数约束和 corrections.go 中的正确示例。参数回归及真模型流程见[咨询扩展与实测](../../../../docs/superpowers/specs/2026-12-15-agent-extensions.md)。
+
+TestWageFormatThenCitationAndMixedClaim 回放格式错误、引用错误和混合结论。TestEmptySearchRoundsLeaveRoomForAdvice 检查空查时的预算。配置测试环境并设置 LAWQUERY_WAGE_PROBE=1 后，用 live 标签分别运行 TestLiveWageOverview 和 TestLiveAdviceWithoutSources。前者读活动快照，检查具体第一步及投诉、仲裁依据。后者模拟无命中，检查能否写出催款消息。两者均调用真实模型。另需人工核实每段的附加条件、费用和速度等说法，测试通过不能证明全文准确。

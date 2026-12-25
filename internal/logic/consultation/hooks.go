@@ -79,6 +79,45 @@ func (h *turnHooks) wrap(model agent.Model) agent.Model {
 	return wrapped
 }
 
+// Count model rounds, not individual calls in a parallel search. A turn with
+// any local hit retains all tools, including reading and further investigation.
+const maxEmptySearchRounds = 3
+
+func (h *turnHooks) limitEmptySearches(state *runState) {
+	var rounds int
+	var counted bool
+	h.events = append(h.events, func(e agent.Event) {
+		if e.Kind == agent.EventModel {
+			counted = false
+		}
+		if e.Kind != agent.EventTool || e.Code != status.OK || counted {
+			return
+		}
+		if e.Tool == searchStatutes || e.Tool == lookupStatute {
+			counted = true
+			rounds++
+		}
+	})
+	h.before = append(h.before, func(req agent.Request) agent.Request {
+		if rounds < maxEmptySearchRounds || len(state.byID) > 0 {
+			return req
+		}
+		// Removing the unused schemas also covers the extra instruction in
+		// the request reservation. Leave other sources and calculations available.
+		tools := slices.DeleteFunc(slices.Clone(req.Tools), func(d agent.Definition) bool {
+			return d.Name == searchStatutes || d.Name == lookupStatute || d.Name == getEvidence
+		})
+		if len(tools) == len(req.Tools) {
+			return req
+		}
+		req.Tools = tools
+		req.Messages = slices.Clone(req.Messages)
+		req.Messages[0].Content += "\n法库连续未命中。优先用 submit_answer 给出 guidance，" +
+			"直接完成用户要的步骤、清单或话术。只写可操作的内容，不推断法律效果。"
+		return req
+	})
+}
+
 // Report usage, including nested verifier calls, without selecting a tool or
 // changing the runner's limits. The runner still owns hard enforcement.
 func (h *turnHooks) useBudget(tools []agent.Tool, limits agent.Limits) {

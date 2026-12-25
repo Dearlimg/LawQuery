@@ -21,6 +21,7 @@ type Corpus interface {
 }
 
 type Issue struct {
+	withheld    string      // Internal reason for omitting a paragraph, never set by model JSON.
 	notice      bool        // Trusted fallback text, never set by model JSON.
 	Topic       string      `json:"topic,omitempty"`
 	Status      status.Code `json:"status"`
@@ -275,6 +276,7 @@ func (s *Service) run(ctx context.Context, input Input, history []Turn, progress
 		}
 		state.feedback.history = reviewHistory(turn.History)
 		turn.System[0].Content += "\n" + revisionPrompt
+		hooks.limitEmptySearches(state)
 		hooks.limitAnswers(state.feedback, stop)
 		hooks.reserves = append(hooks.reserves, state.feedback.reserve)
 	}
@@ -328,24 +330,7 @@ func (s *Service) run(ctx context.Context, input Input, history []Turn, progress
 	case run.StopReason == status.UserCancelled:
 		return result.AsCancelled(), status.OK
 	case s.reviewEnabled:
-		answer.Issues = state.feedback.fallback
-		if len(state.partial) > 0 && (budgetStop(run.StopReason) || run.StopReason == status.TerminalRejected) {
-			// A malformed final submission can still contain independent, valid
-			// steps. Only show them after review within the original budget.
-			data := state.reviewData(matter, state.partial)
-			state.beginActivity("review_answer")
-			reviewStarted := time.Now()
-			checked, usage := state.feedback.verify(ctx, data, run)
-			tokens += usage.Tokens
-			reviewCode := usage.StopReason
-			if reviewCode == status.Completed {
-				rejected := data.apply(state.partial, checked)
-				state.reviewSummary(len(data.Claims), len(rejected))
-				reviewCode = status.OK
-				answer.Issues = state.partial
-			}
-			state.endActivity(agent.Event{Code: reviewCode, Duration: time.Since(reviewStarted)})
-		}
+		answer.Issues, state.audit.withheld = partialAnswer(state.feedback.fallback)
 	case budgetStop(run.StopReason) || run.StopReason == status.TerminalRejected:
 		answer.Issues = state.partial
 	}
@@ -440,12 +425,16 @@ func stopped(result Result, err error) (Result, status.Code) {
 }
 
 func overallStatus(issues []Issue) status.Code {
+	result := issues[0].Status
 	for _, item := range issues {
 		if item.Status == status.Answered {
 			return status.Answered
 		}
+		if item.Status == status.Guidance {
+			result = status.Guidance
+		}
 	}
-	return issues[0].Status
+	return result
 }
 
 func (s *Service) observe(runID, phase string) func(agent.Event) {

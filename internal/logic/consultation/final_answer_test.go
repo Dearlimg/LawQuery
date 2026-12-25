@@ -261,16 +261,18 @@ func TestWageFiveThenSixIssues(t *testing.T) {
 		return agent.Response{}, nil
 	})
 	r, code := New(model, source, agent.DefaultLimits(), nil).WithApplicabilityReview().Run(t.Context(), Input{Message: "公司拖欠工资，我可以怎么处理？"}, nil)
-	if code != status.OK || r.StopReason != status.TerminalRejected || len(r.Issues) != 6 || len(r.Citations) != 1 || calls != 5 {
+	if code != status.OK || r.StopReason != status.TerminalRejected || len(r.Issues) != 5 || len(r.Citations) != 1 || calls != 5 {
 		t.Fatal(r, calls)
 	}
-	for i, issue := range r.Issues {
-		if i == 3 || i == 4 {
-			if issue.Status != status.InsufficientEvidence || len(issue.CitationIDs) != 0 || strings.Contains(issue.Text, "无依据内容") {
-				t.Fatal(issue)
-			}
-		} else if issue.Status != status.Answered || issue.Text != fmt.Sprintf("已核实内容%d", i+1) || len(issue.CitationIDs) != 1 {
+	for i, n := range []int{1, 2, 3, 6} {
+		issue := r.Issues[i]
+		if issue.Status != status.Answered || issue.Text != fmt.Sprintf("已核实内容%d", n) || len(issue.CitationIDs) != 1 {
 			t.Fatal(issue)
 		}
+	}
+	gap := r.Issues[4]
+	if gap.Status != status.InsufficientEvidence || len(gap.CitationIDs) != 0 ||
+		strings.Contains(gap.Text, "无依据内容") || !strings.Contains(gap.Text, "2") {
+		t.Fatal(gap)
 	}
 }

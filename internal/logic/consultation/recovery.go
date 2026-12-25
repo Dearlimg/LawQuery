@@ -18,17 +18,19 @@ func budgetStop(reason status.Code) bool {
 // A verifier belongs to a single turn. It never composes a revision. Only
 // submit_answer can publish a complete draft, in the order supplied by the model.
 type answerFeedback struct {
-	attempts int
-	service  *Service
-	state    *runState
-	matter   matterState
-	history  []reviewExchange
-	required []string
-	pending  []Issue
-	approved json.RawMessage
-	fallback []Issue
-	denied   map[string]judgment
-	verified map[string]judgment
+	submitted        bool
+	attempts         int
+	service          *Service
+	state            *runState
+	matter           matterState
+	history          []reviewExchange
+	required         []string
+	pending          []Issue
+	citationProblems []string
+	approved         json.RawMessage
+	fallback         []Issue
+	denied           map[string]judgment
+	verified         map[string]judgment
 }
 
 func (f *answerFeedback) reserve() agent.Reserve {
@@ -51,14 +53,13 @@ type verification struct {
 	Instruction string         `json:"instruction,omitempty"`
 }
 
-// Preview and submission share one initial draft and one correction, including
-// schema failures that never reach prepareAnswer. Retrieval and verifier calls
-// do not consume an answer attempt.
+// Allow one leading format repair before the first draft. A second malformed
+// envelope stops the run. Once reviewed, only one revision is ever allowed.
 const maxAnswerAttempts = 2
 
 func (h *turnHooks) limitAnswers(f *answerFeedback, stop context.CancelFunc) {
 	h.before = append(h.before, func(req agent.Request) agent.Request {
-		if f.attempts > 0 {
+		if f.submitted {
 			req.Tools = slices.DeleteFunc(slices.Clone(req.Tools), func(t agent.Definition) bool { return t.Name == "review_answer" })
 		}
 		return req
@@ -67,8 +68,13 @@ func (h *turnHooks) limitAnswers(f *answerFeedback, stop context.CancelFunc) {
 		if e.Kind != agent.EventTool || (e.Tool != submitAnswer && e.Tool != "review_answer") {
 			return
 		}
+		first := !f.submitted
+		f.submitted = true
+		if first && e.Code == status.InvalidArguments {
+			return
+		}
 		f.attempts++
-		if f.attempts < maxAnswerAttempts {
+		if f.attempts < maxAnswerAttempts && e.Code != status.InvalidArguments {
 			return
 		}
 		switch e.Code {
@@ -89,11 +95,13 @@ func (f *answerFeedback) submit(ctx context.Context, raw json.RawMessage, used a
 
 func (f *answerFeedback) check(ctx context.Context, raw json.RawMessage, used agent.Result, final bool) agent.ToolCheck {
 	issues := f.pending
+	problems := f.citationProblems
 	f.pending = nil
+	f.citationProblems = nil
 	if len(issues) == 0 || len(issues) != len(f.required) {
 		return agent.ToolCheck{Stop: status.InvalidModelOutput}
 	}
-	if final && bytes.Equal(f.approved, raw) {
+	if final && len(problems) == 0 && bytes.Equal(f.approved, raw) {
 		f.state.describe("沿用已通过预审的答复")
 		return agent.ToolCheck{}
 	}
@@ -109,38 +117,93 @@ func (f *answerFeedback) check(ctx context.Context, raw json.RawMessage, used ag
 	// sees verdicts for the original text in its own tool history.
 	safe := slices.Clone(issues)
 	rejected := data.apply(safe, checked)
-	f.state.reviewSummary(len(data.Claims), len(rejected))
-	report := verification{Accepted: len(rejected) == 0, Findings: []issueFinding{}}
+	invalid := 0
+	report := verification{Findings: make([]issueFinding, len(issues))}
+	for index, id := range f.required {
+		item := issueFinding{Index: index, ID: id, Verdict: "accepted"}
+		if failure := issues[index].withheld; failure != "" {
+			item.Verdict = failure
+			if failure == "empty_gap" {
+				item.Reason = "请用 guidance 提供本题能立刻做的准备、沟通或核实步骤，或追问会改变选择的关键信息。"
+			}
+			invalid++
+		}
+		report.Findings[index] = item
+	}
+	f.state.reviewSummary(len(data.Claims)+invalid, len(rejected)+invalid)
+	report.Accepted = len(rejected) == 0 && invalid == 0
 	if report.Accepted {
 		if final {
 			return result
 		}
 		f.approved = slices.Clone(raw)
 	} else {
-		if final && usage.StopReason == status.Completed {
+		// Keep one coherent reviewed draft. Never splice advice from one
+		// version into a different set of assumptions in another.
+		keepPrevious := hasAdviceOrAnswer(f.fallback) && !hasAdviceOrAnswer(safe)
+		if final && usage.StopReason == status.Completed && !keepPrevious {
 			f.fallback = safe
 		}
-		report.Instruction = "仅剩一次提交。只修订未通过的内容，保留原 issue_id 和已通过段落，提交整稿。最多 " + strconv.Itoa(maxIssues) + " 项，已满时在原项内删减或说明缺口，不要新增事项。"
-	}
-	for index, id := range f.required {
-		report.Findings = append(report.Findings, issueFinding{Index: index, ID: id, Verdict: "accepted"})
+		report.Instruction = "保留原 issue_id 和通过段落，一次提交整稿。最多 " + strconv.Itoa(maxIssues) +
+			" 项。逐项修正引用和内容，保留可成立的部分。仍缺依据时，给出可执行的实操建议或核实方法。"
+		if len(problems) > 0 {
+			report.Instruction += f.state.correction(problems).Hint
+		}
 	}
 	for _, claim := range rejected {
 		item := &report.Findings[claim.Index]
 		item.Verdict = "unverified"
-		if len(claim.IDs) > 1 {
+		if claim.Question {
+			item.Reason = "只保留能独立执行的建议或问题，删去未证实的判断。"
+		} else {
 			item.Reason = "本段未完成核验。精简至有直接依据的核心结论，删除其余推断和无关引用。"
 		}
 	}
 	for _, j := range checked.Checks {
 		item := &report.Findings[j.Index]
-		if item.Verdict == "unverified" {
-			item.Verdict = j.Verdict
+		if item.Verdict != "unverified" {
+			continue
+		}
+		item.Verdict = j.Verdict
+		if j.Reason != "" {
 			item.Reason = shortReport(j.Reason)
+		}
+		issue := issues[j.Index]
+		uncitedAdvice := issue.Status == status.Guidance && len(issue.WebIDs)+len(issue.CitationIDs) == 0
+		if j.Verdict == "mixed" && uncitedAdvice {
+			item.Reason += " 请改写本项 guidance，只留具体准备动作或沟通话术，删掉附带的法律效果。原样重交无法通过。"
 		}
 	}
 	result.Feedback, _ = json.Marshal(report)
 	return result
+}
+
+func hasAdviceOrAnswer(issues []Issue) bool {
+	return slices.ContainsFunc(issues, func(issue Issue) bool {
+		return issue.Status == status.Answered || issue.Status == status.Guidance
+	})
+}
+
+// Only server-generated failures collapse. Preserve the author's verified
+// clarifications, concrete evidence gaps and advice in their original order.
+func partialAnswer(checked []Issue) ([]Issue, int) {
+	visible := make([]Issue, 0, len(checked))
+	for _, item := range checked {
+		if item.withheld == "" {
+			visible = append(visible, item)
+		}
+	}
+	omitted := len(checked) - len(visible)
+	if omitted == 0 {
+		return visible, 0
+	}
+	if len(visible) == 0 {
+		return checked[:1], omitted
+	}
+	return append(visible, Issue{
+		notice: true, Status: status.InsufficientEvidence, CitationIDs: []string{},
+		Text: "另有 " + strconv.Itoa(omitted) + " 项判断未能核实，已省略。",
+	}), omitted
 }
 
 // An unchanged, explicitly denied claim must not get a new vote by changing

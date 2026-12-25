@@ -19,6 +19,9 @@ LawQuery 是面向中国大陆通用法律检索与咨询的毕业设计。Go/Gi
 
 ## Bad case
 
+- 2026-12-24 晚「公司拖欠工资，我可以怎么处理？」线上找到 19 条候选，初稿缺必填字段，第二稿两段引用错误。主循环结束后才复核余下四段，最终五段缺口、零法条引用。12 月 25 日修复后，首个格式错误可单独纠正一次，引用和内容反馈合并，仍只修订一次。建议与法律主张分开，连续三轮法库零候选时优先完成实操帮助，省略项合并到文末。回归见 TestWageFormatThenCitationAndMixedClaim、TestMixedAdviceGetsActionableRevisionEvenWithoutReason、TestPartialAdvicePrecedesOneOmission 和 TestEmptySearchRoundsLeaveRoomForAdvice。
+  - 集群隔离回放使用 deepseek-flash 和快照 3。旧版 TestLiveWageOverview 两次均缺要求的仲裁依据。末轮三次均保留证据准备、催款做法、投诉与仲裁依据，耗时 15.27、12.10、13.18 秒，第一轮仍略去一项。TestLiveSemanticContrast 通过。TestLiveAdviceWithoutSources 的押金和货款场景均给出沟通文本，两题都仅部分通过复核。仍需人工检查受理地点、电话、支付令后续程序和话术中未经用户确认的事实。详见[提示词维护](internal/logic/consultation/prompts/README.md)。
+
 - 2026-12-23 下午欠薪咨询，5 段、6 段两稿分别有 2 段未通过复核，后三稿两次超过 6 段、一次业务校验未记录细项。现将预审、内容修订、格式和引用纠错合计限制为初稿加一次修订。页面仅展示当前草稿，终态保留核实内容并提示缺口。见 TestWageFiveThenSixIssues、TestOneRevisionPreservesCheckedAnswer、internal/web/process.test.cjs 和 final-answer.test.cjs。合成回放，真模型效果待验。
 
 - 2026-12-23 欠薪咨询 5 次提交中，3 次超过单段 600 字符，另 2 次进入复核但未通过，参数错误跨稿累计导致提前停止。修复后提示分项简答，已进入复核的提交重置参数错误计数，后续请求省略已替代的旧稿。见 TestLongDraftSingleCorrection、TestReviewerRepairIsLocalToClaim 和 TestAnswerLengthBoundary。按线上用量本地合成回放，未做真模型验证。

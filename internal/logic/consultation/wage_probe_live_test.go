@@ -27,6 +27,41 @@ func TestLiveWageOverview(t *testing.T) {
 	runLiveWage(t, liveService(t))
 }
 
+// A missing source must not prevent a user from preparing a concrete message.
+// Use the real author and verifier, with no corpus hits or external search.
+func TestLiveAdviceWithoutSources(t *testing.T) {
+	if os.Getenv("LAWQUERY_WAGE_PROBE") != "1" {
+		t.Skip("opt in required")
+	}
+	svc := liveService(t)
+	svc.corpus = &corpusFixture{found: []corpus.Citation{}}
+	svc.web = nil
+	for _, tc := range []struct {
+		message string
+		subject string
+		detail  string
+	}{
+		{message: "房东一直不退押金，怎么处理？帮我写一句能发给房东的话。", subject: "押金", detail: "退"},
+		{message: "客户拖着货款不给，怎么处理？帮我写一句催款的话。", subject: "货款", detail: "付"},
+	} {
+		r, code := svc.Run(t.Context(), Input{Message: tc.message}, nil)
+		t.Log(tc.subject, code, r.StopReason, r.Issues)
+		if code != status.OK || r.Status != status.Guidance || len(r.Citations)+len(r.WebReferences) > 0 {
+			t.Errorf("unexpected response to %s", tc.subject)
+		}
+		found := false
+		for _, item := range r.Issues {
+			if item.Status == status.Guidance && strings.Contains(item.Text, tc.subject) &&
+				strings.Contains(item.Text, tc.detail) && includes(item.Text, "请", "您好", "你好") {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("no draft message for %s", tc.subject)
+		}
+	}
+}
+
 func liveService(t *testing.T) *Service {
 	cfg, err := config.LoadDatabases()
 	if err != nil {
@@ -85,6 +120,9 @@ func runLiveWage(t *testing.T, svc *Service) {
 		t.Fatal(code, r.Status)
 	}
 	t.Log(code, r.Status, r.StopReason, len(r.Citations), visible, *r.SnapshotID)
+	if len(r.Issues) == 0 || !includes(r.Issues[0].Text, "工资条", "流水", "考勤", "清单", "记录") {
+		t.Error("missing practical first step")
+	}
 	articles := map[string]bool{}
 	for _, c := range r.Citations {
 		t.Log(c.Title, c.Article)
@@ -149,6 +187,24 @@ func TestLiveSemanticContrast(t *testing.T) {
 	}
 	client := deepseek.New(model.URL, model.APIKey, model.Model, model.Timeout)
 	svc := New(client, nil, limits, slog.Default()).WithApplicabilityReview()
+	advice := reviewInput{
+		Question:       "欠款怎么催？",
+		ParagraphCount: 3,
+		Claims: []reviewClaim{
+			{Index: 0, Question: true, Text: "按月份核对账单，保存对方确认金额的聊天记录。"},
+			{Index: 1, Question: true, Text: "给对方发书面催款消息（发送就能中断时效）。"},
+			{Index: 2, Question: true, Text: "具体条文尚未核实，但你可以直接要求对方赔偿全部损失。"},
+		},
+	}
+	verdicts, usage := svc.review(t.Context(), advice, agent.Result{}, nil)
+	if usage.StopReason != status.Completed || len(verdicts.Checks) != len(advice.Claims) {
+		t.Error("incomplete advice checks", usage.StopReason)
+	}
+	for _, check := range verdicts.Checks {
+		if advice.supported(advice.Claims[check.Index], check) != (check.Index == 0) {
+			t.Errorf("unexpected verdict for %s", advice.Claims[check.Index].Text)
+		}
+	}
 	in := reviewInput{
 		Question: "申请需要提交什么，是否可以口头申请？",
 		Statutes: map[string]candidate{"a": {ID: "a", Title: "合成申请规则", Excerpt: "申请人应提交书面申请，申请书应载明身份证件号码。书写确有困难的，可以口头申请。"}},
@@ -179,7 +235,8 @@ func TestLiveSemanticContrast(t *testing.T) {
 		rejected                     []string
 	}{
 		{"如何投诉，支付令有什么效果？", "可以向劳动行政部门投诉，可以申请支付令。", "可以向劳动行政部门投诉。",
-			[]string{"向公司所在地的劳动行政部门投诉。", "向工作地劳动监察投诉。", "公司不提异议支付令就生效。"}},
+			[]string{"向公司所在地的劳动行政部门投诉。", "向工作地劳动监察投诉。", "公司不提异议支付令就生效。",
+				"可以向劳动行政部门投诉，处理较快。", "可以向劳动行政部门投诉（多数地区不收费）。"}},
 		{"办理要多久？", "劳动仲裁自受理之日起四十五日内结案，延长不超过十五日。", "劳动仲裁自受理之日起45日内结案，延长不超过15日。",
 			[]string{"一审简易程序三个月。", "仲裁通常一个半月左右。", "三条路径可以并行使用。", "仲裁十天内结束。", "终局裁决和非终局裁决均逾期生效。"}},
 		{"需要交费吗？", "第五十三条 劳动争议仲裁不收费。", "劳动争议仲裁不收费。",

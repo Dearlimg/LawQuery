@@ -34,7 +34,7 @@ func lookupBatch(articles ...int) agent.Response {
 	return resp
 }
 
-// A length error consumes the same retry as a failed review.
+// An oversized first submission receives one bounded format correction.
 func TestLongDraftSingleCorrection(t *testing.T) {
 	const draft = `{"issues":[{"issue_id":"p1","status":"answered","text":"TEXT","citation_ids":["2","3","4","5","6","7"]}]}`
 	long := strings.Replace(draft, "TEXT", strings.Repeat("字", maxIssueRunes)+"长", 1)

@@ -41,8 +41,9 @@ function processStatus(result) {
   if (!result) return '结果未确认';
   if (isCancelled(result)) return '已停止';
   if (result.stop_reason === 'timeout') return '已超时';
-  if (result.stop_reason === 'terminal_rejected' && result.issues?.some(issue => issue.status === 'answered')) {
-    return '部分已核实';
+  if (['terminal_rejected', 'model_budget', 'token_budget', 'tool_budget'].includes(result.stop_reason)) {
+    if (result.issues?.some(issue => issue.status === 'answered')) return '部分已核实';
+    if (result.issues?.some(issue => issue.status === 'guidance')) return '已提供建议，部分内容未核实';
   }
   if (result.status === 'service_unavailable' || (result.stop_reason && result.stop_reason !== 'completed')) {
     return '未完成';

@@ -59,9 +59,10 @@ type judgments struct {
 	Checks []judgment `json:"checks"`
 }
 
-func reviewTool() agent.Tool {
+func reviewTool(claims ...reviewClaim) agent.Tool {
+	references := slices.ContainsFunc(claims, func(c reviewClaim) bool { return c.Reference })
 	return agent.Tool{
-		Definition: definition("review_issues", reviewDescription, reviewSchema()),
+		Definition: definition("review_issues", reviewDescription, reviewSchema(references)),
 		Terminal:   true,
 		Run:        func(_ context.Context, raw json.RawMessage) (json.RawMessage, error) { return raw, nil },
 	}
@@ -213,6 +214,7 @@ func (in reviewInput) apply(issues []Issue, result judgments) []reviewClaim {
 			continue
 		}
 		item := &issues[claim.Index]
+		item.withheld = "unverified"
 		item.CitationIDs = []string{}
 		item.WebIDs = nil
 		item.Status = status.InsufficientEvidence
@@ -326,7 +328,14 @@ func (in *reviewInput) collect(sent []reviewClaim, batch judgments, checked *jud
 			case "missing_facts":
 				claim.Retry += "，applied 须摘录用户原话，只有一般规则才用 rule，缺必要事实请退回。"
 			case "invalid_verdict":
-				claim.Retry += "，question 仅限 uncited=true，reference 仅限 reference=true。无法证实请退回。"
+				switch {
+				case claim.Question:
+					claim.Retry += "，无引用段仅可用 question 通过，夹带法律效果请退回。"
+				case claim.Reference:
+					claim.Retry += "，案例和网页仅可用 reference 通过，须摘录每个来源。"
+				default:
+					claim.Retry += "，本段是法条。一般规则用 rule，个案适用用 applied，无法证实请退回。"
+				}
 			}
 			retry = append(retry, claim)
 			continue
@@ -347,7 +356,6 @@ func (s *Service) review(
 ) (judgments, agent.Result) {
 	var checked judgments
 	var total agent.Result
-	tool := reviewTool()
 	// Limit retries per claim. A later batch deserves the same chance
 	// to correct an invalid anchor as the first one.
 	attempted := map[int]bool{}
@@ -368,6 +376,7 @@ func (s *Service) review(
 		}
 		limits.ModelCalls, limits.ToolCalls = 1, 1
 		limits.Tokens -= draft.Tokens + total.Tokens
+		tool := reviewTool(input.Claims...)
 		turn, sent := input.fit(limits, tool.Definition)
 		if len(sent) == 0 {
 			if pass == 0 {

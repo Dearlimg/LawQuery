@@ -145,6 +145,14 @@ test('live activities, results, interruption and historical replay', async t => 
     assert.equal(await gaps.count(), 1);
     assert.match(await trace.locator(':scope > summary').textContent(), /部分已核实/);
     await start();
+    const advice = { ...partial, status: 'guidance', citations: [], issues: [
+      { status: 'guidance', text: '把每月应发和实发金额列成表。', citation_ids: [] },
+      { status: 'insufficient_evidence', text: '另有 2 项判断未能核实，已省略。', citation_ids: [] },
+    ] };
+    stream.end('event: result\ndata: ' + envelope(advice) + '\n\ndata: [DONE]\n\n');
+    await page.getByText('把每月应发和实发金额列成表。').waitFor();
+    assert.match(await trace.locator(':scope > summary').textContent(), /已提供建议.*部分.*未核实/);
+    await start();
     activity({ index: 0, kind: 'web_search', state: 'unavailable', summary: '未获得可核对的官方网页' });
     activity({ index: 1, kind: 'submit_answer', state: 'failed', summary: '单段答复超过 600 个字符' });
     await trace.getByText('单段答复超过 600 个字符').waitFor();

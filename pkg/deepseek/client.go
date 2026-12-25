@@ -40,12 +40,13 @@ type tool struct {
 }
 
 type chatRequest struct {
-	Model      string            `json:"model"`
-	Messages   []agent.Message   `json:"messages"`
-	Tools      []tool            `json:"tools,omitempty"`
-	ToolChoice string            `json:"tool_choice,omitempty"`
-	MaxTokens  int               `json:"max_tokens"`
-	Thinking   map[string]string `json:"thinking"`
+	Model       string            `json:"model"`
+	Messages    []agent.Message   `json:"messages"`
+	Tools       []tool            `json:"tools,omitempty"`
+	ToolChoice  string            `json:"tool_choice,omitempty"`
+	Temperature *float64          `json:"temperature,omitempty"`
+	MaxTokens   int               `json:"max_tokens"`
+	Thinking    map[string]string `json:"thinking"`
 }
 
 func (c *Client) chatRequest(request agent.Request) chatRequest {
@@ -58,6 +59,8 @@ func (c *Client) chatRequest(request agent.Request) chatRequest {
 		Thinking: map[string]string{"type": "disabled"},
 	}
 	if len(tools) > 0 {
+		// Use the same low-variance sampling for streamed drafts and checks.
+		payload.Temperature = new(0.0)
 		payload.ToolChoice = "required"
 	}
 	return payload

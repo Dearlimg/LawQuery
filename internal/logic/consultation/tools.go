@@ -88,7 +88,7 @@ func (s *runState) tools() []agent.Tool {
 		preview.Definition.Description = "可选预审完整候选答复，返回分项反馈，不发布。单独调用。通过后仍须 submit_answer。"
 		preview.Check = s.feedback.preview
 		preview.Run = func(_ context.Context, raw json.RawMessage) (json.RawMessage, error) {
-			if s.feedback.attempts > 0 {
+			if s.feedback.submitted {
 				return nil, s.invalidAnswer("preview_repeated", "issues", "仅初稿可预审，修订请直接提交。")
 			}
 			return s.prepareAnswer(raw, false)
@@ -331,9 +331,10 @@ func (s *runState) correction(problems []string) agent.Rejection {
 		}
 	}
 	hint := strings.Join(problems, "。") + "。已读法条 topic/id（只传斜线后的 ID）：" + strings.Join(ids, "、") + "。"
-	hint += "可补查或用 get_evidence 读取候选。缺依据的法律判断用 insufficient_evidence。"
+	hint += "可补查或用 get_evidence 读取候选。"
 	if s.feedback != nil {
-		hint += "不含法律主张的回顾、分析与建议可用 guidance 和空引用。保留原编号并提交整稿。"
+		hint += "缺法条也能帮用户准备材料、沟通或核实事实。用 guidance 单独写可执行的建议，" +
+			"引用填 []。删去无依据的法律判断，保留原编号并提交整稿。"
 	}
 	return agent.Rejection{Code: status.InvalidCitation, Hint: hint}
 }
@@ -346,6 +347,23 @@ func (s *runState) submit(_ context.Context, args json.RawMessage) (json.RawMess
 func (s *runState) invalidAnswer(rule, path, message string) agent.Rejection {
 	s.answerRule = rule
 	return invalidParam(path, message)
+}
+
+// A statute attached to advice must pass the stronger legal check. Never
+// silently drop a source or use this conversion for webpages or cases.
+func (s *runState) statuteAdvice(item Issue) bool {
+	if s.feedback == nil || item.Status != status.Guidance {
+		return false
+	}
+	if len(item.CitationIDs) == 0 || len(item.WebIDs) > 0 {
+		return false
+	}
+	for _, id := range item.CitationIDs {
+		if !s.read[id] || s.byID[id].DocumentType != corpus.DocumentStatute {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *runState) prepareAnswer(args json.RawMessage, final bool) (json.RawMessage, error) {
@@ -399,6 +417,12 @@ func (s *runState) prepareAnswer(args json.RawMessage, final bool) (json.RawMess
 	}
 	for index, submitted := range input.Issues {
 		item := submitted.Issue
+		if item.CitationIDs == nil {
+			item.CitationIDs = []string{}
+		}
+		if s.statuteAdvice(item) {
+			item.Status = status.Answered
+		}
 		if len(item.WebIDs) > 0 && item.Status != status.Guidance {
 			return nil, s.invalidAnswer("web_status", "web_ids", "官网资料请单独用 guidance 引用，法律主张只引法条。")
 		}
@@ -423,10 +447,11 @@ func (s *runState) prepareAnswer(args json.RawMessage, final bool) (json.RawMess
 		switch item.Status {
 		case status.Answered:
 			if faults := s.citationProblems(index, item); len(faults) > 0 {
-				s.audit.record(index, "citation_invalid", 0)
+				s.audit.record(index, "citation_invalid", len(item.CitationIDs))
 				problems = append(problems, faults...)
 				answer.Issues = append(answer.Issues, Issue{
-					notice: true, Topic: item.Topic, Status: status.InsufficientEvidence, CitationIDs: []string{},
+					withheld: "invalid_citation", notice: true, Topic: item.Topic,
+					Status: status.InsufficientEvidence, CitationIDs: []string{},
 					Text: "这一部分的引用未通过核对，暂时无法确认。",
 				})
 				continue
@@ -448,6 +473,9 @@ func (s *runState) prepareAnswer(args json.RawMessage, final bool) (json.RawMess
 				if item.Status == status.NeedsReview {
 					item.Text = uncheckedNotice
 				}
+				if s.feedback != nil && (item.Text == mixedNotice || item.Text == uncheckedNotice) {
+					item.withheld = "empty_gap"
+				}
 			} else if !validText(item.Text, maxIssueRunes) {
 				return nil, s.invalidAnswer("invalid_issue_text", "issues[].text", "text 请提供非空段落正文。")
 			}
@@ -466,14 +494,15 @@ func (s *runState) prepareAnswer(args json.RawMessage, final bool) (json.RawMess
 	if s.feedback != nil {
 		s.feedback.required = ids
 	}
-	if len(problems) > 0 {
-		if final && slices.ContainsFunc(answer.Issues, reviewable) {
+	if len(problems) > 0 && (s.feedback == nil || !slices.ContainsFunc(answer.Issues, reviewable)) {
+		if s.feedback == nil && final && slices.ContainsFunc(answer.Issues, reviewable) {
 			s.partial = answer.Issues
 		}
 		return nil, s.correction(problems)
 	}
 	if s.feedback != nil {
 		s.feedback.pending = answer.Issues
+		s.feedback.citationProblems = problems
 	}
 	if final {
 		s.partial = nil

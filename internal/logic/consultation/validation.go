@@ -11,6 +11,7 @@ import (
 type validationAudit struct {
 	logger       *slog.Logger
 	runID, phase string
+	withheld     int
 }
 
 func (a *validationAudit) setPhase(phase string) {
@@ -45,17 +46,21 @@ func (a *validationAudit) finish(result Result, candidates int) {
 	if result.Status == status.RetrievalOnly {
 		citations = 0
 	}
-	answered, gaps := 0, 0
+	var answered, guidance, gaps int
 	for _, i := range issues {
-		if i.Status == status.Answered {
+		switch i.Status {
+		case status.Answered:
 			answered++
-		} else if i.Status == status.InsufficientEvidence || i.Status == status.NeedsReview {
+		case status.Guidance:
+			guidance++
+		case status.InsufficientEvidence, status.NeedsReview:
 			gaps++
 		}
 	}
 	a.logger.Info(
 		"consultation result",
 		"run_id", a.runID, "issue_count", len(issues), "answered_count", answered,
+		"guidance_count", guidance, "withheld_count", a.withheld,
 		"evidence_gap_count", gaps, "citation_count", citations, "candidate_count", candidates,
 	)
 }

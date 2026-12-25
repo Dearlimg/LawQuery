@@ -90,22 +90,24 @@ func calculationSchema() schema {
 func answerSchema(signedIn, reviewed bool) schema {
 	states := []string{string(status.Answered), string(status.NeedsClarification), string(status.NeedsReview),
 		string(status.OutOfScope), string(status.InsufficientEvidence)}
+	stateDescription := "本段答复状态"
 	if reviewed {
 		states = append(states, string(status.Guidance))
+		stateDescription = "实操建议用 guidance，法律判断用 answered，按段区分"
 	}
 	part := object(schema{
 		"issue_id": textParam("稳定事项编号，初次可省略", maxIssueIDRunes),
 		"topic":    choice("可选主题", "labor", "injury", "rental", "contract", "family", "inheritance", "property", "personality", "civil_general", "tort"),
-		"status":   choice("本段答复状态", states...),
+		"status":   choice(stateDescription, states...),
 		"text": schema{
 			"type": "string", "maxLength": maxIssueRunes,
 			"description": "一个步骤或结论，通常控制在 120 字内，最多 " + strconv.Itoa(maxIssueRunes) + " 个字符",
 		},
-		"citation_ids":    identifiers("answered 引法条，guidance 可引已读案例，其他填 []", 0, maxCitations),
+		"citation_ids":    identifiers("answered 必填已读法条 id，无引用可省略", 0, maxCitations),
 		"calculation_ids": identifiers("本事项计算结果 ID", 0, maxCalculations),
 		"gap": choice("缺少的依据类别", "other_costs", "inspection_fee", "court_fee", "legal_aid", "materials",
 			"trial_time", "duration", "location", "procedure", "law"),
-	}, "status", "text", "citation_ids")
+	}, "status", "text")
 	if reviewed {
 		part["properties"].(schema)["web_ids"] = identifiers("guidance 引用 open_page 已读片段编号", 0, 3)
 	}
@@ -124,12 +126,17 @@ func answerSchema(signedIn, reviewed bool) schema {
 	return object(params, "issues")
 }
 
-func reviewSchema() schema {
+func reviewSchema(withReferences bool) schema {
 	anchor := object(schema{
 		"id":    textParam("本段来源 ID", 128),
 		"quote": schema{"type": "string", "description": "连续原文短摘", "minLength": minAnchorRunes, "maxLength": maxIssueRunes},
 	}, "id", "quote")
-	verdict := choice("逐段判断", "reference", "question", "rule", "applied", "missing_fact", "missing_condition", "wrong_scope", "unsupported", "unrelated", "mixed")
+	options := []string{"rule", "applied", "question", "missing_fact", "missing_condition",
+		"wrong_scope", "unsupported", "unrelated", "mixed"}
+	if withReferences {
+		options = append(options, "reference")
+	}
+	verdict := choice("法条用 rule 或 applied，无引用用 question，未通过请选具体原因", options...)
 	facts := list("必要的用户原话，无则 []", schema{
 		"type": "string", "minLength": minAnchorRunes, "maxLength": MaxQuestionRunes,
 	}, maxMathFacts)

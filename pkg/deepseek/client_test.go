@@ -18,13 +18,17 @@ func TestChatCompletionToolProtocol(t *testing.T) {
 			t.Error("unexpected request method or authorization")
 		}
 		var request struct {
-			Thinking   struct{ Type string }
-			Messages   []agent.Message
-			Tools      []struct{ Type string }
-			ToolChoice string `json:"tool_choice"`
+			Thinking    struct{ Type string }
+			Messages    []agent.Message
+			Tools       []struct{ Type string }
+			Temperature *float64
+			ToolChoice  string `json:"tool_choice"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 			t.Error(err)
+		}
+		if request.Temperature == nil || *request.Temperature != 0 {
+			t.Error("structured tool requests must explicitly select low-variance sampling")
 		}
 		if request.Thinking.Type != "disabled" || len(request.Tools) != 1 || len(request.Messages) != 3 ||
 			request.Messages[2].ToolCallID != "call-1" || request.ToolChoice != "required" {
