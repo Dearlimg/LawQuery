@@ -31,9 +31,11 @@ jobs:
         run: |
           set -euo pipefail
           repo="https://github.com/Dearlimg/LawQuery"
-          mirror="https://ghfast.top/https://github.com/Dearlimg/LawQuery"
+          mirror="https://gh-proxy.com/https://github.com/Dearlimg/LawQuery"
           # 自托管 runner 在国内，HTTPS 到 github.com 会被 GFW 间歇性 RST
           # （GnuTLS -110）：直连与镜像交替重试；公开仓库无凭据参与。
+          # ghfast.top 于 2026-12-25 起域名不再解析，换成 gh-proxy.com
+          # （aliyun 实测 git ls-remote 正常；ghproxy.cn 不支持 git 智能协议）。
           # 注意：step 的 cwd 就在 workspace 里，必须先切走再删，否则 git 秒退。
           cd "$RUNNER_TEMP"
           rm -rf "$GITHUB_WORKSPACE"
