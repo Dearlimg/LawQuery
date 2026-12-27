@@ -45,7 +45,7 @@ func TestLongDraftSingleCorrection(t *testing.T) {
 		lookupBatch(1, 2, 3), lookupBatch(4, 5, 6), lookupBatch(7, 8),
 		invoke("long1", submitAnswer, long),
 		invoke("final", submitAnswer, final),
-		invoke("ok", "review_issues", `{"checks":[
+		invoke("ok", "review_issues", `{"whole":"passed","checks":[
 			{"index":0,"verdict":"rule","quotes":[{"id":"2","quote":"合成测试"}],"facts":[]},
 			{"index":1,"verdict":"question","quotes":[],"facts":[]}]}`),
 	}

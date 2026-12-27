@@ -34,7 +34,7 @@ func TestCompleteRevisionsInSameLoop(t *testing.T) {
 			}
 			return invoke("final", submitAnswer, final), nil
 		case 5:
-			return invoke("v3", "review_issues", `{"checks":[{"index":0,"verdict":"question","quotes":[],"facts":[]},{"index":1,"verdict":"rule","quotes":[{"id":"a","quote":"可以提出申请"}],"facts":[]}]}`), nil
+			return invoke("v3", "review_issues", `{"whole":"passed","checks":[{"index":0,"verdict":"question","quotes":[],"facts":[]},{"index":1,"verdict":"rule","quotes":[{"id":"a","quote":"可以提出申请"}],"facts":[]}]}`), nil
 		}
 		t.Fatal(calls)
 		return agent.Response{}, nil

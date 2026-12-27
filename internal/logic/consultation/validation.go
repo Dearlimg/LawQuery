@@ -37,6 +37,17 @@ func (a *validationAudit) record(index int, rule string, count int, quotes ...in
 	}
 }
 
+func (a *validationAudit) coverage(expected, checked int, whole string) {
+	if a == nil || a.logger == nil {
+		return
+	}
+	if whole == "" {
+		whole = wholeUnchecked
+	}
+	a.logger.Info("consultation review coverage", "run_id", a.runID, "phase", "review",
+		"expected_count", expected, "checked_count", checked, "whole", whole)
+}
+
 func (a *validationAudit) finish(result Result, candidates int) {
 	if a == nil || a.logger == nil {
 		return

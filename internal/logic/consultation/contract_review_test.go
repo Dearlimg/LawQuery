@@ -34,7 +34,7 @@ func TestMixedContractWithClarification(t *testing.T) {
 			return invoke("fix", submitAnswer, `{"issues":[
  {"status":"answered","text":"如果一方不履行合同义务，应承担违约责任。","citation_ids":["a"]},{"status":"needs_clarification","text":"签的是什么合同？","citation_ids":[]}]}`), nil
 		case 6:
-			return invoke("v2", "review_issues", `{"checks":[
+			return invoke("v2", "review_issues", `{"whole":"passed","checks":[
  {"index":0,"verdict":"rule","quotes":[{"id":"a","quote":"应当承担违约责任"}],"facts":[]},{"index":1,"verdict":"question","quotes":[],"facts":[]}]}`), nil
 		}
 		if calls == 7 {

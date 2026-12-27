@@ -24,6 +24,8 @@ var (
 	referenceReviewPrompt string
 	//go:embed prompts/reviewPrompt.md
 	reviewPrompt string
+	//go:embed prompts/whole.md
+	wholePrompt string
 
 	//go:embed prompts/tools/submit.md
 	submitDescription string

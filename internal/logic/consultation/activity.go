@@ -121,6 +121,8 @@ func activityError(event agent.Event) string {
 		return "答复已预审，不能重复预审"
 	}
 	switch event.Code {
+	case status.ToolUnavailable:
+		return "本次未开放该工具"
 	case status.InvalidCitation:
 		return "引用未通过校验"
 	case status.InvalidArguments, status.TerminalMustBeAlone, status.InvalidModelOutput:

@@ -34,7 +34,7 @@ func RestoreHistory(facts []Fact, recent []Turn) []Turn {
 			continue
 		}
 		seen[f.MessageID] = true
-		history = append(history, Turn{MessageID: f.MessageID, Message: f.Text, Result: Result{Route: RouteAgent, note: f.Note}})
+		history = append(history, Turn{summaryOnly: true, MessageID: f.MessageID, Message: f.Text, Result: Result{Route: RouteAgent, note: f.Note}})
 	}
 	return append(history, recent...)
 }

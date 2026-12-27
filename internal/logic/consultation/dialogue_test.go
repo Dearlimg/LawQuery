@@ -56,7 +56,7 @@ func TestRecoverIndependentSteps(t *testing.T) {
  {"status":"answered","text":"由劳动合同履行地管辖。","citation_ids":["b"]},
  {"status":"insufficient_evidence","gap":"location","text":"","citation_ids":[]}]}`), nil
 		case 6:
-			return invoke("v2", "review_issues", `{"checks":[{"index":0,"verdict":"rule","quotes":[{"id":"a","quote":"可以申请仲裁"}],"facts":[]},{"index":1,"verdict":"rule","quotes":[{"id":"a","quote":"提交申请书"}],"facts":[]},{"index":2,"verdict":"rule","quotes":[{"id":"b","quote":"履行地管辖"}],"facts":[]}]}`), nil
+			return invoke("v2", "review_issues", `{"whole":"passed","checks":[{"index":0,"verdict":"rule","quotes":[{"id":"a","quote":"可以申请仲裁"}],"facts":[]},{"index":1,"verdict":"rule","quotes":[{"id":"a","quote":"提交申请书"}],"facts":[]},{"index":2,"verdict":"rule","quotes":[{"id":"b","quote":"履行地管辖"}],"facts":[]}]}`), nil
 		}
 		t.Fatal(calls)
 		return agent.Response{}, nil
@@ -119,7 +119,7 @@ func TestRepairMaySearchAfterClarification(t *testing.T) {
 			if strings.Contains(req.Messages[1].Content, "必须诉讼") {
 				t.Fatal("draft leaked")
 			}
-			return invoke("v", "review_issues", `{"checks":[{"index":0,"verdict":"rule","quotes":[{"id":"law","quote":"可以申请调解"}],"facts":[]},{"index":1,"verdict":"question","quotes":[],"facts":[]}]}`), nil
+			return invoke("v", "review_issues", `{"whole":"passed","checks":[{"index":0,"verdict":"rule","quotes":[{"id":"law","quote":"可以申请调解"}],"facts":[]},{"index":1,"verdict":"question","quotes":[],"facts":[]}]}`), nil
 		}
 		t.Fatal(calls)
 		return agent.Response{}, nil

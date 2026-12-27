@@ -93,7 +93,7 @@ func TestRepairReceivesIndexedFeedback(t *testing.T) {
 			}
 			return invoke("fix", submitAnswer, `{"issues":[{"status":"answered","text":"可以申请调解。","citation_ids":["a"]},{"status":"answered","text":"可以起诉。","citation_ids":["b"]}]}`), nil
 		case 6:
-			return invoke("v2", "review_issues", `{"checks":[{"index":0,"verdict":"rule","quotes":[{"id":"a","quote":"申请调解"}],"facts":[]},{"index":1,"verdict":"rule","quotes":[{"id":"b","quote":"提起诉讼"}],"facts":[]}]}`), nil
+			return invoke("v2", "review_issues", `{"whole":"passed","checks":[{"index":0,"verdict":"rule","quotes":[{"id":"a","quote":"申请调解"}],"facts":[]},{"index":1,"verdict":"rule","quotes":[{"id":"b","quote":"提起诉讼"}],"facts":[]}]}`), nil
 		}
 		t.Fatal(calls)
 		return agent.Response{}, nil

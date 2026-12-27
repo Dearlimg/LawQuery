@@ -19,6 +19,8 @@ LawQuery 是面向中国大陆通用法律检索与咨询的毕业设计。Go/Gi
 
 ## Bad case
 
+- 2026-12-26 离线回放发现分批复核未见整稿仍通过、长消息中段原话定位失败、隐藏工具仍能执行。咨询层按实际复核输入校验整稿覆盖，预算内最多补查一次，按脱敏用户原话及消息编号核验事实，按当前模型请求限制工具执行。回归见 TestSplitReviewRequiresCurrentWholeDraft、TestHistoricalFactInMiddle、TestStreamFallbackAndBatchRespectCurrentTools。模拟模型验证，真模型稳定性和延迟待测。
+
 - 2026-12-24 晚「公司拖欠工资，我可以怎么处理？」线上找到 19 条候选，初稿缺必填字段，第二稿两段引用错误。主循环结束后才复核余下四段，最终五段缺口、零法条引用。12 月 25 日修复后，首个格式错误可单独纠正一次，引用和内容反馈合并，仍只修订一次。建议与法律主张分开，连续三轮法库零候选时优先完成实操帮助，省略项合并到文末。回归见 TestWageFormatThenCitationAndMixedClaim、TestMixedAdviceGetsActionableRevisionEvenWithoutReason、TestPartialAdvicePrecedesOneOmission 和 TestEmptySearchRoundsLeaveRoomForAdvice。
   - 集群隔离回放使用 deepseek-flash 和快照 3。旧版 TestLiveWageOverview 两次均缺要求的仲裁依据。末轮三次均保留证据准备、催款做法、投诉与仲裁依据，耗时 15.27、12.10、13.18 秒，第一轮仍略去一项。TestLiveSemanticContrast 通过。TestLiveAdviceWithoutSources 的押金和货款场景均给出沟通文本，两题都仅部分通过复核。仍需人工检查受理地点、电话、支付令后续程序和话术中未经用户确认的事实。详见[提示词维护](internal/logic/consultation/prompts/README.md)。
 

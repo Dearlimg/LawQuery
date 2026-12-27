@@ -48,15 +48,17 @@ type passageQuote struct {
 }
 
 type judgment struct {
-	Reason  string         `json:"reason,omitempty"`
-	Index   int            `json:"index"`
-	Verdict string         `json:"verdict"`
-	Quotes  []passageQuote `json:"quotes"`
-	Facts   []string       `json:"facts"`
+	Reason      string         `json:"reason,omitempty"`
+	Index       int            `json:"index"`
+	Verdict     string         `json:"verdict"`
+	Quotes      []passageQuote `json:"quotes"`
+	Facts       []string       `json:"facts"`
+	FactSources []string       `json:"fact_sources,omitempty"`
 }
 
 type judgments struct {
 	Checks []judgment `json:"checks"`
+	wholeReview
 }
 
 func reviewTool(claims ...reviewClaim) agent.Tool {
@@ -78,6 +80,9 @@ func (s *runState) reviewData(m matterState, issues []Issue) reviewInput {
 	}
 	for i, item := range issues {
 		if !reviewable(item) {
+			if item.withheld == "" {
+				in.includeReviewed(reviewClaim{Index: i, Text: item.Text})
+			}
 			continue
 		}
 		claim := reviewClaim{Question: item.Status != status.Answered, Index: i, Text: item.Text, IDs: []string{}}
@@ -120,20 +125,23 @@ func (in reviewInput) anchored(claim reviewClaim, q passageQuote) bool {
 
 // Check provenance only. The reviewer evaluates supersession and modality.
 func (in reviewInput) reported(fact string) bool {
-	if len([]rune(strings.TrimSpace(fact))) < minAnchorRunes {
-		return false
-	}
-	if strings.Contains(in.Question, fact) {
-		return true
-	}
-	for i := len(in.Matter.Events) - 1; i >= 0; i-- {
-		event := in.Matter.Events[i]
-		if strings.Contains(event.Text, fact) {
-			return true
-		}
+	return in.factMatches(fact, "") > 0
+}
 
+func (in reviewInput) factMatches(fact, source string) int {
+	if len([]rune(strings.TrimSpace(fact))) < minAnchorRunes {
+		return 0
 	}
-	return false
+	count := 0
+	if (source == "" || source == "current") && strings.Contains(in.Question, fact) {
+		count++
+	}
+	for _, event := range in.Matter.Events {
+		if (source == "" || source == event.Source) && event.contains(fact) {
+			count++
+		}
+	}
+	return count
 }
 
 func (in reviewInput) supported(claim reviewClaim, j judgment) bool {
@@ -141,6 +149,9 @@ func (in reviewInput) supported(claim reviewClaim, j judgment) bool {
 }
 
 func (in reviewInput) reason(claim reviewClaim, j judgment) string {
+	if len(j.FactSources) > 0 && len(j.FactSources) != len(j.Facts) {
+		return "fact_mismatch"
+	}
 	if j.Verdict == "question" {
 		if claim.Question && len(claim.IDs) == 0 && len(j.Quotes) == 0 && len(j.Facts) == 0 {
 			return "accepted"
@@ -191,9 +202,18 @@ func (in reviewInput) reason(claim reviewClaim, j judgment) string {
 	if j.Verdict == "applied" && len(j.Facts) == 0 {
 		return "missing_facts"
 	}
-	for _, fact := range j.Facts {
-		if !in.reported(fact) {
+	for i, fact := range j.Facts {
+		var source string
+		if len(j.FactSources) > 0 {
+			source = j.FactSources[i]
+		}
+		switch in.factMatches(fact, source) {
+		case 0:
 			return "fact_mismatch"
+		case 1:
+			continue
+		default:
+			return "ambiguous_fact"
 		}
 	}
 	return "accepted"
@@ -292,6 +312,19 @@ func (in reviewInput) fit(limits agent.Limits, tool agent.Definition) (agent.Tur
 			selected.Reviewed = nil
 		}
 	}
+	// Expand only user reports that fit, newest first. Never let optional
+	// history displace an excerpt or a previously verified paragraph.
+	selected.Matter.Events = slices.Clone(in.Matter.Events)
+	for i := len(selected.Matter.Events) - 1; i >= 0; i-- {
+		event := &selected.Matter.Events[i]
+		if event.original == "" || event.Text == event.original {
+			continue
+		}
+		event.Text = event.original
+		if !tryBatch(selected) {
+			event.Text = in.Matter.Events[i].Text
+		}
+	}
 	for i := len(in.Recent) - 1; i >= 0; i-- {
 		selected.Recent = in.Recent[i:]
 		if !tryBatch(selected) {
@@ -303,9 +336,9 @@ func (in reviewInput) fit(limits agent.Limits, tool agent.Definition) (agent.Tur
 
 // Only an omitted or malformed check can be repaired. A substantive rejection
 // is final. Never accept a verdict for an index absent from this exact batch.
-func (in *reviewInput) collect(sent []reviewClaim, batch judgments, checked *judgments) []reviewClaim {
+func (in *reviewInput) collect(shown reviewInput, batch judgments, checked *judgments) []reviewClaim {
 	var retry []reviewClaim
-	for _, claim := range sent {
+	for _, claim := range shown.Claims {
 		var j judgment
 		count := 0
 		for _, check := range batch.Checks {
@@ -315,6 +348,11 @@ func (in *reviewInput) collect(sent []reviewClaim, batch judgments, checked *jud
 			}
 		}
 		reason := in.reason(claim, j)
+		// The quote must exist in both the original ledger and the view
+		// delivered to this reviewer. A guessed middle fragment is not enough.
+		if reason == "accepted" && len(j.Facts) > 0 && !shown.supported(claim, j) {
+			reason = "fact_mismatch"
+		}
 		if count == 0 {
 			reason = "missing_index"
 		} else if count > 1 {
@@ -325,6 +363,8 @@ func (in *reviewInput) collect(sent []reviewClaim, batch judgments, checked *jud
 		if count != 1 || (positive && reason != "accepted") {
 			claim.Retry = reason
 			switch reason {
+			case "ambiguous_fact", "fact_mismatch":
+				claim.Retry += "，从用户原话连续摘录，fact_sources 按 facts 顺序列出 message_id 或 current。无法定位时判 missing_fact。"
 			case "missing_facts":
 				claim.Retry += "，applied 须摘录用户原话，只有一般规则才用 rule，缺必要事实请退回。"
 			case "invalid_verdict":
@@ -428,7 +468,19 @@ func (s *Service) review(
 		}
 		total.StopReason = status.Completed
 		corrections = 0
-		retry := input.collect(sent, batch, &checked)
+		// Only trust an assessment of the exact paragraphs actually packed.
+		// Reviewed paragraphs are optional when space runs out.
+		var shown reviewInput
+		if json.Unmarshal([]byte(turn.Question.Content), &shown) != nil {
+			total.StopReason = status.InternalError
+			break
+		}
+		retry := input.collect(shown, batch, &checked)
+		// Retrying a malformed anchor must not give an unchanged draft a
+		// second vote after an explicit whole-answer rejection.
+		if checked.Whole != wholeFailed && shown.coversDraft() {
+			checked.wholeReview = batch.wholeReview
+		}
 		// Give unsent claims priority over malformed checks. Never reuse a
 		// verdict from a batch that did not contain the corresponding claim.
 		pending := slices.DeleteFunc(slices.Clone(input.Claims), func(c reviewClaim) bool {

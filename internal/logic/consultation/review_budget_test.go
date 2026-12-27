@@ -172,7 +172,7 @@ func TestPreserveAgentIssuesAcrossQuestions(t *testing.T) {
 	for _, q := range []string{"公司拖欠工资，我可以怎么处理？", "还要哪些材料？"} {
 		model := modelFunc(func(_ context.Context, req agent.Request) (agent.Response, error) {
 			if req.Tools[0].Name == "review_issues" {
-				return invoke("r", "review_issues", `{"checks":[{"index":0,"verdict":"question","quotes":[],"facts":[]},{"index":1,"verdict":"question","quotes":[],"facts":[]}]}`), nil
+				return invoke("r", "review_issues", `{"whole":"passed","checks":[{"index":0,"verdict":"question","quotes":[],"facts":[]},{"index":1,"verdict":"question","quotes":[],"facts":[]}]}`), nil
 			}
 			return invoke("s", submitAnswer, `{"issues":[{"status":"insufficient_evidence","text":"材料清单还要确认。","citation_ids":[]},{"status":"needs_review","text":"费用也需要核实。","citation_ids":[]}]}`), nil
 		})

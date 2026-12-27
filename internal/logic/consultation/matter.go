@@ -2,6 +2,7 @@ package consultation
 
 import (
 	"encoding/json"
+	"strings"
 
 	"LawQuery/internal/logic/agent"
 	"LawQuery/internal/status"
@@ -21,6 +22,22 @@ type matterState struct {
 type matterEvent struct {
 	Source string `json:"message_id,omitempty"`
 	Text   string `json:"text"`
+	// Only held for this request. The index serialized for the main agent
+	// stays compact. A verifier can expand it without trusting model notes.
+	original    string
+	summaryOnly bool
+}
+
+// Never treat the ellipsis joining two saved fragments as original text.
+func (e matterEvent) contains(quote string) bool {
+	text := e.original
+	if text == "" {
+		text = e.Text
+	}
+	if e.summaryOnly && strings.Contains(quote, "…") {
+		return false
+	}
+	return strings.Contains(text, quote)
 }
 
 func shortReport(message string) string {
@@ -40,9 +57,11 @@ func buildMatter(_ string, prior []Turn) matterState {
 		if turn.Result.note != "" {
 			m.Note = turn.Result.note
 		}
-		m.Events = append(m.Events, matterEvent{Source: turn.MessageID, Text: shortReport(turn.Message)})
+		m.Events = append(m.Events, matterEvent{
+			Source: turn.MessageID, Text: shortReport(turn.Message), original: redact(turn.Message), summaryOnly: turn.summaryOnly,
+		})
 	}
-	m.Events = compactReports(m.Events, maxEvents, func(e matterEvent) string { return e.Text })
+	m.Events = compactReports(m.Events, maxEvents, func(e matterEvent) string { return e.original })
 	return m
 }
 

@@ -52,6 +52,7 @@ const (
 	ToolCorrectionLimit Code = "tool_correction_limit"
 	TerminalRejected    Code = "terminal_rejected"
 	UnknownTool         Code = "unknown_tool"
+	ToolUnavailable     Code = "tool_unavailable"
 	InvalidArguments    Code = "invalid_arguments"
 	InvalidCitation     Code = "invalid_citation"
 	ToolFailed          Code = "tool_failed"

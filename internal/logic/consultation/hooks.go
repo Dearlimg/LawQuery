@@ -17,6 +17,23 @@ type turnHooks struct {
 	events   []func(agent.Event)
 	reserves []func() agent.Reserve
 	reason   status.Code
+	allowed  map[string]bool
+}
+
+// A model can repeat a tool call from an earlier exchange. Authorize against
+// the exact request sent on this attempt, including non-streaming retries.
+func (h *turnHooks) guardTools(tools []agent.Tool) {
+	h.allowed = make(map[string]bool, len(tools))
+	for i := range tools {
+		name, run := tools[i].Definition.Name, tools[i].Run
+		tools[i].Run = func(ctx context.Context, raw json.RawMessage) (json.RawMessage, error) {
+			if !h.allowed[name] {
+				return nil, agent.Rejection{Code: status.ToolUnavailable,
+					Hint: "本次未开放该工具。请从当前工具列表中选择，已有足够信息时单独调用 submit_answer。"}
+			}
+			return run(ctx, raw)
+		}
+	}
 }
 
 func (h *turnHooks) useCorrections(tools []agent.Tool, cancel context.CancelFunc) {
@@ -32,6 +49,12 @@ func (h *turnHooks) useCorrections(tools []agent.Tool, cancel context.CancelFunc
 func (h *turnHooks) beforeModel(req agent.Request) agent.Request {
 	for _, fn := range h.before {
 		req = fn(req)
+	}
+	if h.allowed != nil {
+		clear(h.allowed)
+		for _, d := range req.Tools {
+			h.allowed[d.Name] = true
+		}
 	}
 	return req
 }

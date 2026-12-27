@@ -141,13 +141,16 @@ func reviewSchema(withReferences bool) schema {
 		"type": "string", "minLength": minAnchorRunes, "maxLength": MaxQuestionRunes,
 	}, maxMathFacts)
 	check := object(schema{
-		"index":   schema{"description": "照抄 expected_indices 中的编号，不得重排编号", "type": "integer", "minimum": 0, "maximum": maxIssues - 1},
-		"reason":  schema{"description": "未通过的理由", "type": "string", "maxLength": maxEventRunes},
-		"verdict": verdict,
-		"facts":   facts,
-		"quotes":  list("逐条引文，无则 []", anchor, maxCitations),
+		"index":        schema{"description": "照抄 expected_indices 中的编号，不得重排编号", "type": "integer", "minimum": 0, "maximum": maxIssues - 1},
+		"reason":       schema{"description": "未通过的理由", "type": "string", "maxLength": maxEventRunes},
+		"verdict":      verdict,
+		"facts":        facts,
+		"fact_sources": list("原话重复时按 facts 顺序填 message_id 或 current", textParam("来源", 128), maxMathFacts),
+		"quotes":       list("逐条引文，无则 []", anchor, maxCitations),
 	}, "index", "verdict", "quotes", "facts")
 	checks := list("每段恰好一次", check, maxIssues)
 	checks["minItems"] = 1
-	return object(schema{"checks": checks}, "checks")
+	fields := wholeFields()
+	fields["checks"] = checks
+	return object(fields, "checks")
 }

@@ -57,7 +57,7 @@ func TestWageFormatThenCitationAndMixedClaim(t *testing.T) {
 				{"issue_id":"ask","status":"answered","text":"可以向劳动行政部门投诉。","citation_ids":["a"]},
 				{"issue_id":"file","status":"answered","text":"不愿调解的，可以申请仲裁。","citation_ids":["b"]}]}`), nil
 		case 6:
-			return invoke("verify", "review_issues", `{"checks":[
+			return invoke("verify", "review_issues", `{"whole":"passed","checks":[
 				{"index":0,"verdict":"question","quotes":[],"facts":[]},
 				{"index":1,"verdict":"rule","quotes":[{"id":"a","quote":"劳动行政部门投诉"}],"facts":[]},
 				{"index":2,"verdict":"rule","quotes":[{"id":"b","quote":"不愿调解的，可以申请仲裁"}],"facts":[]}]}`), nil
@@ -185,7 +185,7 @@ func TestGuidanceWithStatuteRequiresLegalReview(t *testing.T) {
 			if len(batch.Claims) != 2 || !batch.Claims[0].Question || batch.Claims[1].Question || batch.Claims[1].Reference {
 				t.Fatal("expected independent advice and a legal claim", batch.Claims)
 			}
-			return invoke("check", "review_issues", `{"checks":[
+			return invoke("check", "review_issues", `{"whole":"passed","checks":[
 				{"index":0,"verdict":"question","quotes":[],"facts":[]},
 				{"index":1,"verdict":"rule","quotes":[{"id":"a","quote":"可以申请调解"}],"facts":[]}]}`), nil
 		}

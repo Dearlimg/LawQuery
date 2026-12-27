@@ -329,7 +329,7 @@ func TestAllCitationErrorsReportedWithoutInventedIDs(t *testing.T) {
 		if req.Tools[0].Name != "review_issues" {
 			t.Fatal("not reviewed")
 		}
-		return invoke("check", "review_issues", `{"checks":[{"index":0,"verdict":"question","quotes":[],"facts":[]},{"index":1,"verdict":"question","quotes":[],"facts":[]}]}`), nil
+		return invoke("check", "review_issues", `{"whole":"passed","checks":[{"index":0,"verdict":"question","quotes":[],"facts":[]},{"index":1,"verdict":"question","quotes":[],"facts":[]}]}`), nil
 	})
 	svc := New(model, &corpusFixture{}, agent.DefaultLimits(), nil).WithApplicabilityReview()
 	r, _ := svc.Run(t.Context(), Input{Message: "怎么整理"}, nil)

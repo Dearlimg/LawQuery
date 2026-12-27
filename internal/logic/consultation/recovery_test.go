@@ -49,7 +49,7 @@ func TestWageRecovery(t *testing.T) {
 					if mode == "failedReview" {
 						return invoke("deny", "review_issues", `{"checks":[{"index":0,"verdict":"unsupported","quotes":[],"facts":[]},{"index":1,"verdict":"wrong_scope","quotes":[],"facts":[]}]}`), nil
 					}
-					return invoke("check", "review_issues", `{"checks":[{"index":0,"verdict":"rule","quotes":[{"id":"a","quote":"劳动者可以向劳动行政部门投诉"}],"facts":[]},{"index":1,"verdict":"rule","quotes":[{"id":"b","quote":"可以向劳动争议仲裁委员会申请仲裁"}],"facts":[]}]}`), nil
+					return invoke("check", "review_issues", `{"whole":"passed","checks":[{"index":0,"verdict":"rule","quotes":[{"id":"a","quote":"劳动者可以向劳动行政部门投诉"}],"facts":[]},{"index":1,"verdict":"rule","quotes":[{"id":"b","quote":"可以向劳动争议仲裁委员会申请仲裁"}],"facts":[]}]}`), nil
 				}
 				t.Fatal(calls)
 				return agent.Response{}, nil

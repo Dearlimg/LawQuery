@@ -28,6 +28,7 @@ type answerFeedback struct {
 	pending          []Issue
 	citationProblems []string
 	approved         json.RawMessage
+	rejectedDraft    []Issue
 	fallback         []Issue
 	denied           map[string]judgment
 	verified         map[string]judgment
@@ -48,6 +49,7 @@ type issueFinding struct {
 }
 
 type verification struct {
+	wholeReview
 	Accepted    bool           `json:"accepted"`
 	Findings    []issueFinding `json:"findings"`
 	Instruction string         `json:"instruction,omitempty"`
@@ -78,7 +80,7 @@ func (h *turnHooks) limitAnswers(f *answerFeedback, stop context.CancelFunc) {
 			return
 		}
 		switch e.Code {
-		case status.NeedsReview, status.InvalidArguments, status.InvalidCitation, status.TerminalMustBeAlone, status.ToolFailed:
+		case status.NeedsReview, status.InvalidArguments, status.InvalidCitation, status.TerminalMustBeAlone, status.ToolFailed, status.ToolUnavailable:
 			h.reason = status.TerminalRejected
 			stop()
 		}
@@ -106,6 +108,10 @@ func (f *answerFeedback) check(ctx context.Context, raw json.RawMessage, used ag
 		return agent.ToolCheck{}
 	}
 	f.approved = nil
+	if slices.EqualFunc(issues, f.rejectedDraft, sameParagraph) {
+		f.state.describe("整稿未按复核意见修改")
+		return agent.ToolCheck{Stop: status.TerminalRejected}
+	}
 	data := f.state.reviewData(f.matter, issues)
 	checked, usage := f.verify(ctx, data, used)
 	result := agent.ToolCheck{Usage: usage}
@@ -131,7 +137,35 @@ func (f *answerFeedback) check(ctx context.Context, raw json.RawMessage, used ag
 		report.Findings[index] = item
 	}
 	f.state.reviewSummary(len(data.Claims)+invalid, len(rejected)+invalid)
-	report.Accepted = len(rejected) == 0 && invalid == 0
+	eligible := len(rejected) == 0 && invalid == 0
+	report.wholeReview = checked.wholeReview
+	if eligible && len(issues) == 1 && report.Whole == "" {
+		// The sole paragraph's relevance verdict covers the entire draft.
+		report.Whole = wholePassed
+	}
+	if eligible && report.Whole != wholePassed && report.Whole != wholeFailed {
+		report.wholeReview = f.checkWhole(ctx, issues, used, &result)
+	}
+	if report.Whole != wholeFailed {
+		report.WholeReason = ""
+	}
+	if report.Whole == wholeFailed {
+		f.rejectedDraft = issues
+		report.WholeReason = shortReport(report.WholeReason)
+	}
+	f.state.audit.coverage(len(data.Claims), len(checked.Checks), report.Whole)
+	if eligible && report.Whole == wholeUnchecked {
+		f.state.describe("已逐段核对，整稿未完成复核")
+		if final {
+			f.fallback = append(safe, Issue{notice: true, Status: status.NeedsReview, CitationIDs: []string{},
+				Text: "各段已分别核对，整稿尚未完成一致性和完整性复核。"})
+		}
+		if result.Stop == "" {
+			result.Stop = status.TerminalRejected
+		}
+		return result
+	}
+	report.Accepted = eligible && report.Whole == wholePassed
 	if report.Accepted {
 		if final {
 			return result
@@ -141,13 +175,18 @@ func (f *answerFeedback) check(ctx context.Context, raw json.RawMessage, used ag
 		// Keep one coherent reviewed draft. Never splice advice from one
 		// version into a different set of assumptions in another.
 		keepPrevious := hasAdviceOrAnswer(f.fallback) && !hasAdviceOrAnswer(safe)
-		if final && usage.StopReason == status.Completed && !keepPrevious {
+		conflicting := eligible && report.Whole == wholeFailed
+		if final && usage.StopReason == status.Completed && !keepPrevious && !conflicting {
 			f.fallback = safe
 		}
 		report.Instruction = "保留原 issue_id 和通过段落，一次提交整稿。最多 " + strconv.Itoa(maxIssues) +
 			" 项。逐项修正引用和内容，保留可成立的部分。仍缺依据时，给出可执行的实操建议或核实方法。"
 		if len(problems) > 0 {
 			report.Instruction += f.state.correction(problems).Hint
+		}
+		if report.Whole == wholeFailed {
+			f.state.describe("整稿需要修订")
+			report.Instruction += "整稿未通过，请结合 whole_reason 修正矛盾或漏答，允许调整相关通过段。"
 		}
 	}
 	for _, claim := range rejected {
@@ -176,6 +215,10 @@ func (f *answerFeedback) check(ctx context.Context, raw json.RawMessage, used ag
 	}
 	result.Feedback, _ = json.Marshal(report)
 	return result
+}
+
+func sameParagraph(a, b Issue) bool {
+	return a.Text == b.Text && slices.Equal(a.CitationIDs, b.CitationIDs) && slices.Equal(a.WebIDs, b.WebIDs)
 }
 
 func hasAdviceOrAnswer(issues []Issue) bool {

@@ -55,9 +55,10 @@ func (r Result) AsCancelled() Result {
 }
 
 type Turn struct {
-	MessageID string `json:"message_id,omitempty"`
-	Message   string `json:"message"`
-	Result    Result `json:"result"`
+	summaryOnly bool
+	MessageID   string `json:"message_id,omitempty"`
+	Message     string `json:"message"`
+	Result      Result `json:"result"`
 }
 
 type Fact struct {
@@ -240,6 +241,7 @@ func (s *Service) run(ctx context.Context, input Input, history []Turn, progress
 	runCtx, stop := context.WithCancel(ctx)
 	defer stop()
 	hooks := &turnHooks{}
+	hooks.guardTools(tools)
 	hooks.useCorrections(tools, stop)
 	hooks.useBudget(tools, s.limits)
 	runner, err := agent.New(hooks.wrap(s.model), tools, s.limits)
