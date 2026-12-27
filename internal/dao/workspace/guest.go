@@ -226,8 +226,19 @@ func (g *Guest) Running(ctx context.Context, subject string, key [32]byte, id st
 	if err != nil {
 		return false, err
 	}
-	var state guestState
-	if err = json.Unmarshal(raw, &state); err != nil {
+	return guestRunning(raw, key, id)
+}
+
+// 停止轮询只关心运行标识和终态是否存在，跳过历史对话和答复正文。
+func guestRunning(raw []byte, key [32]byte, id string) (bool, error) {
+	var state struct {
+		Deleted bool
+		Runs    map[string]struct {
+			Run     struct{ ID string }
+			Outcome *struct{}
+		}
+	}
+	if err := json.Unmarshal(raw, &state); err != nil {
 		return false, err
 	}
 	entry := state.Runs[hex.EncodeToString(key[:])]

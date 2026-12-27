@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"mime"
 	"net/http"
 	"regexp"
@@ -50,9 +51,10 @@ type progressConsultant interface {
 }
 
 type Options struct {
-	Consultant   Consultant
-	SecureCookie bool
-	workspace    *workspaceConfig
+	requestLogger *slog.Logger
+	Consultant    Consultant
+	SecureCookie  bool
+	workspace     *workspaceConfig
 }
 
 type Option func(*Options)

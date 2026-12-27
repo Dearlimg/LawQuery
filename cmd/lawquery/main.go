@@ -124,6 +124,7 @@ func run(ctx context.Context, logger *slog.Logger) error {
 		Postgres: migrations.Check(postgres),
 	},
 		controller.WithConsultations(service),
+		controller.WithRequestLogger(logger),
 		controller.WithSecureCookie(cfg.SecureCookie),
 		controller.WithWorkspace(mysql, cache, workspaceCache, limits.Timeout),
 	)

@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -46,7 +47,8 @@ type streamFrame struct {
 type streamLog struct {
 	mu      sync.Mutex
 	frames  []streamFrame
-	waiters []chan struct{}
+	head    int // 最旧帧的位置
+	changed chan struct{}
 	done    bool
 	outcome *streamOutcome
 }
@@ -58,11 +60,17 @@ func newStreamLog() *streamLog {
 func (l *streamLog) Append(seq int64, part consultation.Part) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if len(l.frames) >= maxStreamFrames {
-		copy(l.frames, l.frames[1:])
-		l.frames = l.frames[:len(l.frames)-1]
+
+	if l.done {
+		return
 	}
-	l.frames = append(l.frames, streamFrame{Seq: seq, Part: part})
+	frame := streamFrame{Seq: seq, Part: part}
+	if len(l.frames) == maxStreamFrames {
+		l.frames[l.head] = frame
+		l.head = (l.head + 1) % maxStreamFrames
+	} else {
+		l.frames = append(l.frames, frame)
+	}
 	l.broadcast()
 }
 
@@ -84,33 +92,40 @@ func (l *streamLog) Outcome() *streamOutcome {
 func (l *streamLog) Wait() <-chan struct{} {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	ch := make(chan struct{})
-	if l.done {
-		close(ch)
-		return ch
+	if l.changed == nil {
+		l.changed = make(chan struct{})
+		if l.done {
+			close(l.changed)
+		}
 	}
-	l.waiters = append(l.waiters, ch)
-	return ch
+	return l.changed
 }
 
 // After 返回序号大于 lastID 的帧快照，以及流是否已结束。
 func (l *streamLog) After(lastID int64) ([]streamFrame, bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	out := make([]streamFrame, 0, len(l.frames))
-	for _, frame := range l.frames {
-		if frame.Seq > lastID {
-			out = append(out, frame)
-		}
+	// Emitter 在锁内按序递增。通常仅最后一帧比游标新。
+	n := len(l.frames)
+	first := n
+	for first > 0 && l.frames[(l.head+first-1)%n].Seq > lastID {
+		first--
 	}
+	if first == n {
+		return nil, l.done
+	}
+	start := (l.head + first) % n
+	out := make([]streamFrame, n-first)
+	copied := copy(out, l.frames[start:])
+	copy(out[copied:], l.frames)
 	return out, l.done
 }
 
 func (l *streamLog) broadcast() {
-	for _, waiter := range l.waiters {
-		close(waiter)
+	if l.changed != nil {
+		close(l.changed)
+		l.changed = nil
 	}
-	l.waiters = nil
 }
 
 func wantsConsultationStream(request *http.Request) bool {
@@ -154,25 +169,34 @@ func startConsultationStream(c *gin.Context) {
 	c.Status(http.StatusOK)
 }
 
-// writeConsultationPart 写一条标准 SSE 帧：id: 供 Last-Event-ID 续流，
+// partWriter 写一条标准 SSE 帧：id: 供 Last-Event-ID 续流，
 // data: 为统一 typed part JSON。首帧附带 retry:，让浏览器自动重连。
 // 状态 part 额外补一条旧 `event: progress` 帧，兼容老客户端与既有测试。
-func writeConsultationPart(c *gin.Context, seq int64, part consultation.Part) {
-	encoded, err := json.Marshal(part)
-	if err != nil {
-		return
+// 每条连接独占编码缓冲区，写出后复用。Encoder 自带一行换行符。
+func partWriter(c *gin.Context) func(int64, consultation.Part) {
+	var buf bytes.Buffer
+	encoder := json.NewEncoder(&buf)
+	return func(seq int64, part consultation.Part) {
+		buf.Reset()
+		buf.WriteString("id: ")
+		buf.Write(strconv.AppendInt(buf.AvailableBuffer(), seq, 10))
+		if seq == 1 {
+			buf.WriteString("\nretry: ")
+			buf.Write(strconv.AppendInt(buf.AvailableBuffer(), streamRetryMS, 10))
+		}
+		buf.WriteString("\ndata: ")
+		if err := encoder.Encode(part); err != nil {
+			return
+		}
+		buf.WriteByte('\n')
+		_, _ = c.Writer.Write(buf.Bytes())
+		if part.Type == consultation.PartStatus && part.Stage != "" {
+			c.SSEvent("progress", struct {
+				Stage string `json:"stage"`
+			}{Stage: part.Stage})
+		}
+		c.Writer.Flush()
 	}
-	if seq == 1 {
-		fmt.Fprintf(c.Writer, "id: %d\nretry: %d\ndata: %s\n\n", seq, streamRetryMS, encoded)
-	} else {
-		fmt.Fprintf(c.Writer, "id: %d\ndata: %s\n\n", seq, encoded)
-	}
-	if part.Type == consultation.PartStatus && part.Stage != "" {
-		c.SSEvent("progress", struct {
-			Stage string `json:"stage"`
-		}{Stage: part.Stage})
-	}
-	c.Writer.Flush()
 }
 
 func writeConsultationPing(c *gin.Context) {
@@ -187,8 +211,8 @@ func writeConsultationDone(c *gin.Context) {
 
 // serveConsultationStream 是统一的「读事件日志 → 写 SSE」循环。
 //
-//   - 主连接：doneCh 收到最终结果时，先调用 onDone 落库，再发旧 result 帧、
-//     标记日志结束，最后发 [DONE]。
+//   - 主连接：doneCh 收到最终结果时，先调用 onDone 并标记结束，
+//     排空剩余帧后再发 result 和 [DONE]。
 //   - 断线重连（doneCh 为 nil）：从 lastID 增量补发已记录 part，挂住连接
 //     等待仍在进行的 run；日志结束时补发 result 帧与 [DONE]。
 //
@@ -197,22 +221,28 @@ func serveConsultationStream(
 	c *gin.Context, log *streamLog, lastID int64,
 	doneCh <-chan streamOutcome, onDone func(streamOutcome) streamOutcome,
 ) {
+	writePart := partWriter(c)
 	cursor := lastID
-	emitFinal := doneCh == nil
+	if doneCh != nil {
+		defer func() {
+			// 原连接提前退出时唤醒已挂起的续传连接。
+			if doneCh != nil {
+				log.MarkDone(streamOutcome{code: status.OK, result: consultation.Result{}.AsCancelled()})
+			}
+		}()
+	}
 	ping := time.NewTicker(streamHeartbeat)
 	defer ping.Stop()
 	for {
 		wait := log.Wait() // 先注册，避免与 After 之间漏帧
 		frames, done := log.After(cursor)
 		for _, frame := range frames {
-			writeConsultationPart(c, frame.Seq, frame.Part)
+			writePart(frame.Seq, frame.Part)
 			cursor = frame.Seq
 		}
 		if done {
-			if emitFinal {
-				if out := log.Outcome(); out != nil {
-					writeConsultationResult(c, out.code, out.result)
-				}
+			if out := log.Outcome(); out != nil {
+				writeConsultationResult(c, out.code, out.result)
 			}
 			writeConsultationDone(c)
 			return
@@ -222,8 +252,8 @@ func serveConsultationStream(
 			if onDone != nil {
 				out = onDone(out)
 			}
-			writeConsultationResult(c, out.code, out.result)
 			log.MarkDone(out)
+
 			doneCh = nil // 只消费一次；nil channel 在后续 select 中阻塞
 		case <-wait:
 		case <-ping.C:

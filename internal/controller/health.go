@@ -3,6 +3,8 @@ package controller
 import (
 	"context"
 	"io"
+	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
@@ -19,6 +21,26 @@ type Dependencies struct {
 	Postgres func(context.Context) error
 }
 
+func WithRequestLogger(logger *slog.Logger) Option {
+	return func(o *Options) { o.requestLogger = logger }
+}
+
+// 仅记录匹配的 API 路由模板。SSE 耗时包含整个连接生命周期。
+func requestTiming(logger *slog.Logger) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		route := c.FullPath()
+		if !strings.HasPrefix(route, "/api/") {
+			c.Next()
+			return
+		}
+		start := time.Now()
+		c.Next()
+		logger.InfoContext(c.Request.Context(), "http_request", "route", route, "method", c.Request.Method,
+			"http_status", c.Writer.Status(), "stream", strings.HasPrefix(c.Writer.Header().Get("Content-Type"), consultationEventStream),
+			"disconnected", c.Request.Context().Err() != nil, "elapsed_us", time.Since(start).Microseconds())
+	}
+}
+
 func New(deps Dependencies, opts ...Option) *gin.Engine {
 	var options Options
 	for _, apply := range opts {
@@ -27,6 +49,9 @@ func New(deps Dependencies, opts ...Option) *gin.Engine {
 	router := gin.New()
 	router.HandleMethodNotAllowed = true
 	router.RedirectTrailingSlash = false
+	if options.requestLogger != nil {
+		router.Use(requestTiming(options.requestLogger))
+	}
 	router.Use(requestMetadata, gin.CustomRecoveryWithWriter(io.Discard, func(c *gin.Context, _ any) {
 		c.Abort()
 		respond(c, status.InternalError, nil)
