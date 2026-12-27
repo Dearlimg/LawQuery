@@ -483,9 +483,7 @@ func (s *Service) review(
 		}
 		// Give unsent claims priority over malformed checks. Never reuse a
 		// verdict from a batch that did not contain the corresponding claim.
-		pending := slices.DeleteFunc(slices.Clone(input.Claims), func(c reviewClaim) bool {
-			return slices.ContainsFunc(sent, func(sc reviewClaim) bool { return sc.Index == c.Index })
-		})
+		pending := unsentClaims(input.Claims, sent)
 		for _, c := range retry {
 			if attempted[c.Index] {
 				input.audit.record(c.Index, "unverified", len(c.IDs))

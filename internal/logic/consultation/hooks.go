@@ -3,8 +3,6 @@ package consultation
 import (
 	"context"
 	"encoding/json"
-	"fmt"
-	"slices"
 
 	"LawQuery/internal/logic/agent"
 	"LawQuery/internal/status"
@@ -100,86 +98,4 @@ func (h *turnHooks) wrap(model agent.Model) agent.Model {
 		return hookedStream{hookedModel: wrapped, stream: stream}
 	}
 	return wrapped
-}
-
-// Count model rounds, not individual calls in a parallel search. A turn with
-// any local hit retains all tools, including reading and further investigation.
-const maxEmptySearchRounds = 3
-
-func (h *turnHooks) limitEmptySearches(state *runState) {
-	var rounds int
-	var counted bool
-	h.events = append(h.events, func(e agent.Event) {
-		if e.Kind == agent.EventModel {
-			counted = false
-		}
-		if e.Kind != agent.EventTool || e.Code != status.OK || counted {
-			return
-		}
-		if e.Tool == searchStatutes || e.Tool == lookupStatute {
-			counted = true
-			rounds++
-		}
-	})
-	h.before = append(h.before, func(req agent.Request) agent.Request {
-		if rounds < maxEmptySearchRounds || len(state.byID) > 0 {
-			return req
-		}
-		// Removing the unused schemas also covers the extra instruction in
-		// the request reservation. Leave other sources and calculations available.
-		tools := slices.DeleteFunc(slices.Clone(req.Tools), func(d agent.Definition) bool {
-			return d.Name == searchStatutes || d.Name == lookupStatute || d.Name == getEvidence
-		})
-		if len(tools) == len(req.Tools) {
-			return req
-		}
-		req.Tools = tools
-		req.Messages = slices.Clone(req.Messages)
-		req.Messages[0].Content += "\n法库连续未命中。优先用 submit_answer 给出 guidance，" +
-			"直接完成用户要的步骤、清单或话术。只写可操作的内容，不推断法律效果。"
-		return req
-	})
-}
-
-// Report usage, including nested verifier calls, without selecting a tool or
-// changing the runner's limits. The runner still owns hard enforcement.
-func (h *turnHooks) useBudget(tools []agent.Tool, limits agent.Limits) {
-	left := agent.Reserve{ModelCalls: limits.ModelCalls, ToolCalls: limits.ToolCalls, Tokens: limits.Tokens}
-	for i := range tools {
-		check := tools[i].Check
-		if check == nil {
-			continue
-		}
-		tools[i].Check = func(ctx context.Context, payload json.RawMessage, used agent.Result) agent.ToolCheck {
-			result := check(ctx, payload, used)
-			left.ModelCalls -= result.Usage.ModelCalls
-			left.ToolCalls -= result.Usage.ToolCalls
-			left.Tokens -= result.Usage.Tokens
-			return result
-		}
-	}
-	h.events = append(h.events, func(e agent.Event) {
-		switch e.Kind {
-		case agent.EventModel:
-			left.ModelCalls--
-			left.Tokens -= e.Tokens
-		case agent.EventTool:
-			left.ToolCalls--
-		}
-	})
-	h.before = append(h.before, func(r agent.Request) agent.Request {
-		if len(r.Messages) == 0 || r.Messages[0].Role != agent.RoleSystem {
-			return r
-		}
-		hint := fmt.Sprintf("\n含本次及复核的剩余上限（模型次数/工具次数/累计 token）%d/%d/%d。", left.ModelCalls, left.ToolCalls, left.Tokens)
-		if len(r.Tools) == 1 && r.Tools[0].Name == submitAnswer {
-			hint += "本次仅可提交，单独调用 submit_answer。"
-		}
-		r.Messages = slices.Clone(r.Messages)
-		r.Messages[0].Content += hint
-		return r
-	})
-	// Upper bound on the extra encoded message bytes at configured limits.
-	const budgetHintBytes = 192
-	h.reserves = append(h.reserves, func() agent.Reserve { return agent.Reserve{Tokens: budgetHintBytes} })
 }

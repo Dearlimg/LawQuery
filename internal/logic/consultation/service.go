@@ -146,8 +146,6 @@ func (s *Service) Pin(ctx context.Context) (corpus.Snapshot, error) {
 	return s.corpus.Active(ctx)
 }
 
-const reviewReserve = 12000
-
 func (s *Service) run(ctx context.Context, input Input, history []Turn, progress func(Progress), emit *Emitter) (result Result, code status.Code) {
 	if progress == nil {
 		progress = func(Progress) {}
@@ -243,7 +241,15 @@ func (s *Service) run(ctx context.Context, input Input, history []Turn, progress
 	hooks := &turnHooks{}
 	hooks.guardTools(tools)
 	hooks.useCorrections(tools, stop)
-	hooks.useBudget(tools, s.limits)
+	if state.feedback != nil {
+		hooks.limitAnswers(state.feedback, stop)
+	}
+	budget := hooks.useBudget(tools, s.limits)
+	if state.feedback != nil {
+		budget.feedback = state.feedback
+		budget.deadline, _ = ctx.Deadline()
+		budget.progress.attach(tools)
+	}
 	runner, err := agent.New(hooks.wrap(s.model), tools, s.limits)
 	if err != nil {
 		if s.logger != nil {
@@ -278,9 +284,7 @@ func (s *Service) run(ctx context.Context, input Input, history []Turn, progress
 		}
 		state.feedback.history = reviewHistory(turn.History)
 		turn.System[0].Content += "\n" + revisionPrompt
-		hooks.limitEmptySearches(state)
-		hooks.limitAnswers(state.feedback, stop)
-		hooks.reserves = append(hooks.reserves, state.feedback.reserve)
+		budget.submitCost = initialEstimate(turn, tools, s.limits.MaxOutput)
 	}
 	turn.Reserve = hooks.reserve
 	hooks.events = append(hooks.events, func(event agent.Event) {

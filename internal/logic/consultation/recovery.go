@@ -32,13 +32,10 @@ type answerFeedback struct {
 	fallback         []Issue
 	denied           map[string]judgment
 	verified         map[string]judgment
-}
-
-func (f *answerFeedback) reserve() agent.Reserve {
-	if len(f.approved) > 0 {
-		return agent.Reserve{}
-	}
-	return agent.Reserve{ModelCalls: 1, ToolCalls: 1, Tokens: min(reviewReserve, f.service.limits.Tokens/4)}
+	draftPlan        agent.Reserve
+	draftReads       int
+	reviewed         int
+	accepted         int
 }
 
 type issueFinding struct {
@@ -113,6 +110,7 @@ func (f *answerFeedback) check(ctx context.Context, raw json.RawMessage, used ag
 		return agent.ToolCheck{Stop: status.TerminalRejected}
 	}
 	data := f.state.reviewData(f.matter, issues)
+	f.draftPlan = agent.Reserve{}
 	checked, usage := f.verify(ctx, data, used)
 	result := agent.ToolCheck{Usage: usage}
 	if stop := usage.StopReason; stop != status.Completed && stop != status.InvalidModelOutput {
@@ -137,6 +135,8 @@ func (f *answerFeedback) check(ctx context.Context, raw json.RawMessage, used ag
 		report.Findings[index] = item
 	}
 	f.state.reviewSummary(len(data.Claims)+invalid, len(rejected)+invalid)
+	f.reviewed = len(data.Claims) + invalid
+	f.accepted = len(data.Claims) - len(rejected)
 	eligible := len(rejected) == 0 && invalid == 0
 	report.wholeReview = checked.wholeReview
 	if eligible && len(issues) == 1 && report.Whole == "" {
@@ -298,6 +298,8 @@ func (f *answerFeedback) verify(ctx context.Context, data reviewInput, used agen
 	f.state.audit.setPhase("review")
 	defer f.state.audit.setPhase("draft")
 	data.Claims = pending
+	f.draftPlan = data.estimate(f.service.limits)
+	f.draftReads = len(f.state.read) + len(f.state.opened)
 	checked, usage := f.service.review(ctx, data, used, f.service.observe(f.state.audit.runID, "review"))
 	for _, j := range checked.Checks {
 		claim := byIndex[j.Index]
