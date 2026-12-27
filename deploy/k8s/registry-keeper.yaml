@@ -1,0 +1,50 @@
+# registry-keeper：把 docker.io/library/registry:2 钉在控制面节点上。
+#
+# 背景：与 pause-keeper 同理，kubelet 镜像 GC 在磁盘超过 85% 时回收
+# "无容器引用"的镜像。registry Pod 一旦崩溃，镜像立刻失去引用、被 GC
+# 删除；而 imagePullPolicy=Never 且 natvps 出不了外网（docker.io 不可达），
+# Pod 陷入 ErrImageNeverPull 无法自愈——2026-12-27 曾因此导致 CI push
+# 127.0.0.1:30500 被拒、发布链路中断两天。
+#
+# 本 DaemonSet 用 registry:2 镜像本身跑一个与主 registry 无关的常驻实例
+# （Pod IP 独立，label 不带 app=registry，不会混入 registry Service
+# endpoints），使镜像始终处于"被引用"状态，GC 永不回收。
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: registry-keeper
+  namespace: infra
+  labels:
+    app.kubernetes.io/name: registry-keeper
+    app.kubernetes.io/component: infra-guard
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: registry-keeper
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: registry-keeper
+        app.kubernetes.io/component: infra-guard
+    spec:
+      nodeSelector:
+        kubernetes.io/hostname: liuliango8j251gfjuap
+      tolerations:
+        - key: node-role.kubernetes.io/control-plane
+          operator: Exists
+          effect: NoSchedule
+      containers:
+        - name: registry
+          image: docker.io/library/registry:2
+          imagePullPolicy: IfNotPresent
+          # 空跑一个 registry 实例即可，与主 Service（app=registry 选择器）
+          # 无关；仅占用少量内存，作用是持续引用镜像。
+          command: ["/bin/registry"]
+          args: ["serve", "/etc/docker/registry/config.yml"]
+          resources:
+            requests:
+              cpu: 1m
+              memory: 4Mi
+            limits:
+              cpu: 20m
+              memory: 32Mi

@@ -4,3 +4,5 @@ resources:
   - configmap.yaml
   - deployment.yaml
   - service.yaml
+  - pause-keeper.yaml
+  - registry-keeper.yaml

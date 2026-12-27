@@ -1,0 +1,44 @@
+# pause-keeper：把 rancher/mirrored-pause:3.10.2 钉在控制面节点上。
+#
+# 背景：kubelet 镜像 GC 在磁盘用量超过 imageGCHighThresholdPercent(85%) 时
+# 会删除"无容器引用"的镜像。pause 只在新建 Pod sandbox 的瞬间被引用，
+# 平时永远处于无引用状态，是 GC 的首选清理对象——一旦被删，节点需要从
+# docker.io 经 CDN 拉取，国内常超时，新 Pod 卡死 ContainerCreating。
+#
+# 本 DaemonSet 用 pause 镜像本身跑一个常驻空容器（/pause 主进程只会
+# 睡眠并处理信号），使镜像始终处于"被引用"状态，GC 永不回收。
+# 冷启动兜底仍由 deploy-lawquery-remote.sh 的预热步骤负责。
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: pause-keeper
+  namespace: apps
+  labels:
+    app.kubernetes.io/name: pause-keeper
+    app.kubernetes.io/component: infra-guard
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: pause-keeper
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: pause-keeper
+    spec:
+      nodeSelector:
+        kubernetes.io/hostname: liuliango8j251gfjuap
+      tolerations:
+        - key: node-role.kubernetes.io/control-plane
+          operator: Exists
+          effect: NoSchedule
+      containers:
+        - name: pause
+          image: docker.io/rancher/mirrored-pause:3.10.2
+          imagePullPolicy: IfNotPresent
+          resources:
+            requests:
+              cpu: 1m
+              memory: 1Mi
+            limits:
+              cpu: 10m
+              memory: 8Mi
