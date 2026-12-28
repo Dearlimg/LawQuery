@@ -180,7 +180,7 @@ func (f *answerFeedback) check(ctx context.Context, raw json.RawMessage, used ag
 			f.fallback = safe
 		}
 		report.Instruction = "保留原 issue_id 和通过段落，一次提交整稿。最多 " + strconv.Itoa(maxIssues) +
-			" 项。逐项修正引用和内容，保留可成立的部分。仍缺依据时，给出可执行的实操建议或核实方法。"
+			" 项。逐项修正引用和内容，保留可成立的部分。仍缺依据时，仅保留能独立成立的核心行动。删掉无依据的附带判断，不把它搬进实操段。"
 		if len(problems) > 0 {
 			report.Instruction += f.state.correction(problems).Hint
 		}

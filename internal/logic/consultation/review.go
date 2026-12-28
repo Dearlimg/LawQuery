@@ -3,6 +3,7 @@ package consultation
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 
@@ -20,6 +21,8 @@ const (
 )
 
 type reviewClaim struct {
+	PartCount int      `json:"part_count,omitempty"`
+	Parts     []string `json:"parts,omitempty"`
 	Retry     string   `json:"validation_failure,omitempty"`
 	Reference bool     `json:"reference,omitempty"`
 	Question  bool     `json:"uncited,omitempty"`
@@ -29,6 +32,7 @@ type reviewClaim struct {
 }
 
 type reviewInput struct {
+	Ordered        []string         `json:"ordered_draft,omitempty"`
 	Recent         []reviewExchange `json:"recent_dialogue,omitempty"`
 	Reviewed       map[int]string   `json:"reviewed_paragraphs,omitempty"`
 	ParagraphCount int              `json:"paragraph_count,omitempty"`
@@ -48,6 +52,7 @@ type passageQuote struct {
 }
 
 type judgment struct {
+	Proof       []string       `json:"proof,omitempty"`
 	Reason      string         `json:"reason,omitempty"`
 	Index       int            `json:"index"`
 	Verdict     string         `json:"verdict"`
@@ -64,7 +69,7 @@ type judgments struct {
 func reviewTool(claims ...reviewClaim) agent.Tool {
 	references := slices.ContainsFunc(claims, func(c reviewClaim) bool { return c.Reference })
 	return agent.Tool{
-		Definition: definition("review_issues", reviewDescription, reviewSchema(references)),
+		Definition: definition("review_issues", reviewDescription, reviewSchema(references, slices.ContainsFunc(claims, func(c reviewClaim) bool { return len(c.Parts) > 0 }))),
 		Terminal:   true,
 		Run:        func(_ context.Context, raw json.RawMessage) (json.RawMessage, error) { return raw, nil },
 	}
@@ -102,6 +107,10 @@ func (s *runState) reviewData(m matterState, issues []Issue) reviewInput {
 		if item.Status == status.Guidance && len(claim.IDs) > 0 {
 			claim.Question = false
 			claim.Reference = true
+		}
+		if !claim.Question && !claim.Reference && len(claim.IDs) > 0 {
+			claim.Parts = claimParts(claim.Text)
+			claim.PartCount = len(claim.Parts)
 		}
 		in.Claims = append(in.Claims, claim)
 	}
@@ -199,6 +208,9 @@ func (in reviewInput) reason(claim reviewClaim, j judgment) string {
 			return "missing_source"
 		}
 	}
+	if len(claim.Parts) > 0 && !partsAnchored(claim, j.Proof, seen) {
+		return "part_mismatch"
+	}
 	if j.Verdict == "applied" && len(j.Facts) == 0 {
 		return "missing_facts"
 	}
@@ -267,6 +279,9 @@ func (in reviewInput) fit(limits agent.Limits, tool agent.Definition) (agent.Tur
 }
 
 func (in reviewInput) fitPrompt(limits agent.Limits, tool agent.Definition, prompt string) (agent.Turn, []reviewClaim) {
+	if slices.ContainsFunc(in.Claims, func(c reviewClaim) bool { return len(c.Parts) > 0 }) {
+		prompt += "\n对有 parts 的法条段逐小句检查，不得以常识补足附加结论。判 rule 或 applied 时除 quotes 外还要给 proof 字符串数组，长度严格等于 part_count，与 parts 同序，每项为直接支持该小句的本段法条 ID 字符串，可以重复。示例：两句都由 a 支持时 proof 为 [\"a\",\"a\"]。条文仅涉及程序时不能支持成本、期限或效果。任一判断找不到依据，判 mixed 并在 reason 点明应删除的原句，不填 proof。"
+	}
 	for _, c := range in.Claims {
 		if c.Reference {
 			prompt += "\n" + referenceReviewPrompt
@@ -275,6 +290,15 @@ func (in reviewInput) fitPrompt(limits agent.Limits, tool agent.Definition, prom
 	}
 	turn := agent.Turn{System: []agent.Message{{Role: agent.RoleSystem, Content: prompt}}}
 	tryBatch := func(batch reviewInput) bool {
+		if len(batch.Reviewed) > 0 && batch.coversDraft() {
+			batch.Ordered = make([]string, batch.ParagraphCount)
+			for i := range batch.Ordered {
+				batch.Ordered[i] = batch.Reviewed[i]
+			}
+			for _, claim := range batch.Claims {
+				batch.Ordered[claim.Index] = claim.Text
+			}
+		}
 		raw, _ := json.Marshal(batch)
 		msg := agent.Message{Role: agent.RoleUser, Content: string(raw)}
 		cost := agent.EstimateRequest(agent.Request{
@@ -373,6 +397,8 @@ func (in *reviewInput) collect(shown reviewInput, batch judgments, checked *judg
 			switch reason {
 			case "ambiguous_fact", "fact_mismatch":
 				claim.Retry += "，从用户原话连续摘录，fact_sources 按 facts 顺序列出 message_id 或 current。无法定位时判 missing_fact。"
+			case "part_mismatch":
+				claim.Retry += fmt.Sprintf("，proof 需要 %d 个来源 ID，收到 %d 个。按 parts 顺序每句一个，可重复，仅限本段 quotes 中的 ID。任一句没有直接依据判 mixed，指出应删除的原句。", len(claim.Parts), len(j.Proof))
 			case "missing_facts":
 				claim.Retry += "，applied 须摘录用户原话，只有一般规则才用 rule，缺必要事实请退回。"
 			case "invalid_verdict":
@@ -518,4 +544,30 @@ func (s *Service) review(
 		input.audit.record(pending.Index, "unverified", len(pending.IDs))
 	}
 	return checked, total
+}
+
+// Keep the complete paragraph for scope and qualifications. Parts are
+// additional evidence obligations, never independently published fragments.
+func claimParts(text string) []string {
+	parts := strings.FieldsFunc(text, func(r rune) bool { return strings.ContainsRune("。；;，,！？!?（）()\n", r) })
+	for i := range parts {
+		parts[i] = strings.TrimSpace(parts[i])
+	}
+	parts = slices.DeleteFunc(parts, func(s string) bool { return s == "" })
+	if len(parts) < 2 {
+		return nil
+	}
+	return parts
+}
+
+func partsAnchored(c reviewClaim, proof []string, anchored map[string]bool) bool {
+	if len(proof) != len(c.Parts) {
+		return false
+	}
+	for _, id := range proof {
+		if !anchored[id] {
+			return false
+		}
+	}
+	return true
 }

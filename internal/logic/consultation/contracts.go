@@ -101,7 +101,7 @@ func answerSchema(signedIn, reviewed bool) schema {
 		"status":   choice(stateDescription, states...),
 		"text": schema{
 			"type": "string", "maxLength": maxIssueRunes,
-			"description": "只写一个行动及必要条件。概览每项约 60 字，不附带未被问及的费用、地点、比例和其他程序。最多 " + strconv.Itoa(maxIssueRunes) + " 个字符",
+			"description": "一项只写一个行动及必要条件，概览每项用一句话。逐句核对本项引用，连括号里的附带判断也必须有直接原文，否则删去。最多 " + strconv.Itoa(maxIssueRunes) + " 个字符",
 		},
 		"citation_ids":    identifiers("answered 必填已读法条 id，无引用可省略", 0, maxCitations),
 		"calculation_ids": identifiers("本事项计算结果 ID", 0, maxCalculations),
@@ -126,7 +126,7 @@ func answerSchema(signedIn, reviewed bool) schema {
 	return object(params, "issues")
 }
 
-func reviewSchema(withReferences bool) schema {
+func reviewSchema(withReferences, withParts bool) schema {
 	anchor := object(schema{
 		"id":    textParam("本段来源 ID", 128),
 		"quote": schema{"type": "string", "description": "连续原文短摘", "minLength": minAnchorRunes, "maxLength": maxIssueRunes},
@@ -148,6 +148,9 @@ func reviewSchema(withReferences bool) schema {
 		"fact_sources": list("原话重复时按 facts 顺序填 message_id 或 current", textParam("来源", 128), maxMathFacts),
 		"quotes":       list("逐条引文，无则 []", anchor, maxCitations),
 	}, "index", "verdict", "quotes", "facts")
+	if withParts {
+		check["properties"].(schema)["proof"] = list("有 parts 且通过时，逐句给直接支持它的法条 ID，同序等长，可重复。缺依据判 mixed。", textParam("来自本段 quotes 的 ID", 128), maxIssueRunes)
+	}
 	checks := list("每段恰好一次", check, maxIssues)
 	checks["minItems"] = 1
 	fields := wholeFields()

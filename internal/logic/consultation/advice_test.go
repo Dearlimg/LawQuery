@@ -60,7 +60,7 @@ func TestWageFormatThenCitationAndMixedClaim(t *testing.T) {
 			return invoke("verify", "review_issues", `{"whole":"passed","checks":[
 				{"index":0,"verdict":"question","quotes":[],"facts":[]},
 				{"index":1,"verdict":"rule","quotes":[{"id":"a","quote":"劳动行政部门投诉"}],"facts":[]},
-				{"index":2,"verdict":"rule","quotes":[{"id":"b","quote":"不愿调解的，可以申请仲裁"}],"facts":[]}]}`), nil
+				{"index":2,"verdict":"rule","quotes":[{"id":"b","quote":"不愿调解的，可以申请仲裁"}],"proof":["b","b"],"facts":[]}]}`), nil
 		}
 		t.Fatal("extra submission")
 		return agent.Response{}, nil

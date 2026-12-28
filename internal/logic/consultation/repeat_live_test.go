@@ -4,6 +4,7 @@ package consultation
 
 import (
 	"bytes"
+	"encoding/json"
 	"log/slog"
 	"os"
 	"strings"
@@ -41,6 +42,8 @@ func TestWageRepeatLive(t *testing.T) {
 				}
 			})
 			r, code := s.RunWithEvents(t.Context(), Input{Message: "公司拖欠工资，我可以怎么处理？"}, nil, stream)
+			raw, _ := json.Marshal(r)
+			t.Logf("RESULT %d %v %s", i, code, raw)
 			var body strings.Builder
 			for _, issue := range r.Issues {
 				body.WriteString(issue.Text)

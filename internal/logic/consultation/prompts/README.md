@@ -42,3 +42,9 @@ TestTwoReviewBatchesVersusFixedReserve 在相同的合成问答、两条原文�
 检索示例在 retrieval.md。新增工具须更新 contracts.go 中的参数约束和 corrections.go 中的正确示例。参数回归及真模型流程见[咨询扩展与实测](../../../../docs/superpowers/specs/2026-12-15-agent-extensions.md)。
 
 TestWageFormatThenCitationAndMixedClaim 回放格式错误、引用错误和混合结论。TestEmptySearchRoundsLeaveRoomForAdvice 检查空查时的预算。配置测试环境并设置 LAWQUERY_WAGE_PROBE=1 后，用 live 标签分别运行 TestLiveWageOverview 和 TestLiveAdviceWithoutSources。前者读活动快照，检查具体第一步及投诉、仲裁依据。后者模拟无命中，检查能否写出催款消息。两者均调用真实模型。另需人工核实每段的附加条件、费用和速度等说法，测试通过不能证明全文准确。
+
+## 分句引文和整稿顺序
+
+法条段保留完整 text，另按句读和括号拆出 parts。两个及以上片段才要求通过项提交 proof，按顺序给出每个片段对应的来源 ID，允许多个片段引用同一来源。每个 ID 必须已在本段 quotes 中通过连续原文核验。part_mismatch 复用现有的格式纠正额度，不增加正文修订次数。明确判为 mixed 等不通过的内容不能靠补填编号获得通过。编号检查只能确认引文归属，是否能支持相应判断仍由语义复核决定。
+
+如果本批同时包含已核段和待核段，并且覆盖整稿，按当前展示顺序生成 ordered_draft。仅供整稿判断，不能代替 expected_indices 中待核段的证据。无法放入完整上下文时仍走原有独立整稿复核，不允许用不完整视图通过。整稿明确退回时不再对原稿重复投票。

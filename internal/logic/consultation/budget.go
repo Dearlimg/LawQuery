@@ -151,6 +151,9 @@ func (b *turnBudget) beforeModel(r agent.Request) agent.Request {
 		hint += fmt.Sprintf("复核预留%d/%d/%d，扣除提交后可探索约%d/%d/%d。%s", b.held.ModelCalls, b.held.ToolCalls, b.held.Tokens, left.ModelCalls, left.ToolCalls, left.Tokens, remainingTimeHint(remaining))
 		tight := min(left.ModelCalls, left.ToolCalls) <= 1 || left.Tokens < b.submitCost
 		hint += b.progress.hint(finalOnly, tight)
+		if len(b.progress.read) > 0 && f.reviewed == 0 {
+			hint += "概览只写准备动作和直接途径。建议段不解释法律后果。每条途径一句话，条件和结论都要有本段依据。"
+		}
 		if f.reviewed > 0 {
 			hint += fmt.Sprintf("最近复核通过%d项，待修正%d项。", f.accepted, f.reviewed-f.accepted)
 			if len(f.rejectedDraft) > 0 {
