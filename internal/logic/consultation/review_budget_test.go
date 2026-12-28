@@ -223,3 +223,46 @@ func TestMalformedMultiReviewCanRetry(t *testing.T) {
 		t.Fatal(run, checked)
 	}
 }
+
+func TestMalformedJSONReviewShrinksWithoutLosingClaims(t *testing.T) {
+	for _, calls := range []int{2, 3} {
+		limits := agent.DefaultLimits()
+		limits.ModelCalls = calls
+		attempted := 0
+		m := modelFunc(func(_ context.Context, req agent.Request) (agent.Response, error) {
+			attempted++
+			var shown reviewInput
+			if err := json.Unmarshal([]byte(req.Messages[len(req.Messages)-1].Content), &shown); err != nil {
+				t.Fatal(err)
+			}
+			if shown.ParagraphCount != 2 {
+				t.Fatalf("lost original draft size: %+v", shown)
+			}
+			if attempted == 1 {
+				return invoke("malformed", "review_issues", `{"checks":[`), nil
+			}
+			want := 2
+			if calls == 3 {
+				want = 1
+			}
+			if len(shown.Claims) != want {
+				t.Fatalf("calls=%d retry claims=%v", calls, shown.Indices)
+			}
+			var reply judgments
+			for _, claim := range shown.Claims {
+				reply.Checks = append(reply.Checks, judgment{Index: claim.Index, Verdict: "question", Quotes: []passageQuote{}, Facts: []string{}})
+			}
+			reply.Whole = wholePassed
+			raw, err := json.Marshal(reply)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return invoke("reviewed", "review_issues", string(raw)), nil
+		})
+		in := reviewInput{ParagraphCount: 2, Claims: []reviewClaim{{Index: 0, Text: "A", Question: true}, {Index: 1, Text: "B", Question: true}}}
+		checked, run := New(m, nil, limits, nil).review(t.Context(), in, agent.Result{}, nil)
+		if run.ModelCalls != calls || len(checked.Checks) != 2 || checked.Whole != wholePassed {
+			t.Fatal(run, checked)
+		}
+	}
+}

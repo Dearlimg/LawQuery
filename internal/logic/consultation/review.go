@@ -258,7 +258,15 @@ const reviewTokensPerCitation = 256
 // Pack complete claims with their own statutes. A single oversized claim
 // must not block the remaining independent claims.
 func (in reviewInput) fit(limits agent.Limits, tool agent.Definition) (agent.Turn, []reviewClaim) {
-	prompt := reviewPrompt
+	turn, sent := in.fitPrompt(limits, tool, reviewPrompt)
+	if len(sent) > 0 {
+		return turn, sent
+	}
+	// Drop only redundant examples before giving up on a complete source.
+	return in.fitPrompt(limits, tool, compactReviewPrompt)
+}
+
+func (in reviewInput) fitPrompt(limits agent.Limits, tool agent.Definition, prompt string) (agent.Turn, []reviewClaim) {
 	for _, c := range in.Claims {
 		if c.Reference {
 			prompt += "\n" + referenceReviewPrompt
@@ -400,6 +408,7 @@ func (s *Service) review(
 	// to correct an invalid anchor as the first one.
 	attempted := map[int]bool{}
 	corrections := 0
+	batchLimit := len(input.Claims)
 	for pass := 0; len(input.Claims) > 0; pass++ {
 		limits := s.limits
 		if draft.ModelCalls+total.ModelCalls >= limits.ModelCalls {
@@ -417,7 +426,9 @@ func (s *Service) review(
 		limits.ModelCalls, limits.ToolCalls = 1, 1
 		limits.Tokens -= draft.Tokens + total.Tokens
 		tool := reviewTool(input.Claims...)
-		turn, sent := input.fit(limits, tool.Definition)
+		view := input
+		view.Claims = input.Claims[:min(batchLimit, len(input.Claims))]
+		turn, sent := view.fit(limits, tool.Definition)
 		if len(sent) == 0 {
 			if pass == 0 {
 				total.StopReason = status.TokenBudget
@@ -429,6 +440,7 @@ func (s *Service) review(
 			total.StopReason = status.InvalidModelOutput
 			break
 		}
+		malformed := false
 		input.Correction = nil
 		run := runner.RunTurn(ctx, turn, func(e agent.Event) {
 			if observe != nil {
@@ -437,6 +449,7 @@ func (s *Service) review(
 			if e.Kind == agent.EventTool && e.Code == status.InvalidArguments {
 				c := parameterError(e, tool.Definition.Parameters)
 				input.Correction = &c
+				malformed = e.ValidationRule == "json_object"
 			}
 		}, nil)
 		if run.StopReason == status.TerminalRejected {
@@ -456,6 +469,12 @@ func (s *Service) review(
 		if run.StopReason == status.InvalidModelOutput && (input.Correction != nil || len(sent) > 1) && corrections < maxCorrections {
 			// No usable verdict was returned. Retry within the correction cap and remaining budget.
 			corrections++
+			// Shorten malformed JSON retries only if both halves can still run.
+			// Keep the full queue and paragraph count for coverage checks.
+			if malformed && len(sent) > 1 && draft.ModelCalls+total.ModelCalls+2 <= s.limits.ModelCalls &&
+				draft.ToolCalls+total.ToolCalls+2 <= s.limits.ToolCalls {
+				batchLimit = (len(sent) + 1) / 2
+			}
 			input.Feedback = append(slices.Clone(input.Feedback), "invalid_review_format")
 			total.StopReason = run.StopReason
 			continue
@@ -468,6 +487,7 @@ func (s *Service) review(
 		}
 		total.StopReason = status.Completed
 		corrections = 0
+		batchLimit = len(input.Claims)
 		// Only trust an assessment of the exact paragraphs actually packed.
 		// Reviewed paragraphs are optional when space runs out.
 		var shown reviewInput

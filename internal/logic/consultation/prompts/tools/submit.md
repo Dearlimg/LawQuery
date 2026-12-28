@@ -1,1 +1,1 @@
-单独按顺序提交整稿，最多 6 项，填 issue_id、status、text。法律判断逐项附已读法条 citation_ids。按 findings 修订，保留通过项和原编号。
+单独按顺序提交整稿，一般概览用 3 至 4 项，每项只处理一个行动及直接条件，不罗列检索所得的额外权益。多诉求最多 6 项，填 issue_id、status、text。法律判断逐项附已读法条 citation_ids。按 findings 修订，保留通过项和原编号。

@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"LawQuery/internal/dao/corpus"
 	"LawQuery/internal/logic/agent"
@@ -451,5 +452,16 @@ func TestRevisionUsesDraftBatchesAndWholeFeedback(t *testing.T) {
 	r, _ := New(model, &corpusFixture{}, limits, nil).WithApplicabilityReview().Run(t.Context(), Input{Message: "合成问题"}, nil)
 	if r.StopReason != status.Completed || calls != 6 {
 		t.Fatal(calls, r)
+	}
+}
+
+func TestBudgetHintIgnoresClockJitter(t *testing.T) {
+	if remainingTimeHint(44983*time.Millisecond) != remainingTimeHint(44999*time.Millisecond) {
+		t.Fatal("clock jitter changed the initial system prompt")
+	}
+	for _, limit := range []time.Duration{5 * time.Second, 15 * time.Second} {
+		if remainingTimeHint(limit) == remainingTimeHint(limit+time.Millisecond) {
+			t.Errorf("missing threshold at %s", limit)
+		}
 	}
 }

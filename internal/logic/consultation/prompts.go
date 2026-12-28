@@ -1,6 +1,9 @@
 package consultation
 
-import _ "embed"
+import (
+	_ "embed"
+	"strings"
+)
 
 var (
 	//go:embed prompts/research.md
@@ -23,7 +26,12 @@ var (
 	//go:embed prompts/referenceReview.md
 	referenceReviewPrompt string
 	//go:embed prompts/reviewPrompt.md
-	reviewPrompt string
+	reviewTemplate string
+	reviewPrompt   = strings.NewReplacer(
+		"{{format}}", "参数只写一个 JSON 对象，checks 数组内每项用独立对象，whole 是与 checks 同级的字符串。",
+		"{{example}}", "，包括括号里的补充。即使常识正确，也必须由本段引文直接支持；例如途径条款不能证明免费或具体受理地点。",
+	).Replace(reviewTemplate)
+	compactReviewPrompt = strings.NewReplacer("{{format}}", "", "{{example}}", "。").Replace(reviewTemplate)
 	//go:embed prompts/whole.md
 	wholePrompt string
 

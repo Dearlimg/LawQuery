@@ -96,12 +96,12 @@ func answerSchema(signedIn, reviewed bool) schema {
 		stateDescription = "实操建议用 guidance，法律判断用 answered，按段区分"
 	}
 	part := object(schema{
-		"issue_id": textParam("稳定事项编号，初次可省略", maxIssueIDRunes),
+		"issue_id": textParam("每段编号互不重复，初次可省略，修订沿用原编号", maxIssueIDRunes),
 		"topic":    choice("可选主题", "labor", "injury", "rental", "contract", "family", "inheritance", "property", "personality", "civil_general", "tort"),
 		"status":   choice(stateDescription, states...),
 		"text": schema{
 			"type": "string", "maxLength": maxIssueRunes,
-			"description": "一个步骤或结论，通常控制在 120 字内，最多 " + strconv.Itoa(maxIssueRunes) + " 个字符",
+			"description": "只写一个行动及必要条件。概览每项约 60 字，不附带未被问及的费用、地点、比例和其他程序。最多 " + strconv.Itoa(maxIssueRunes) + " 个字符",
 		},
 		"citation_ids":    identifiers("answered 必填已读法条 id，无引用可省略", 0, maxCitations),
 		"calculation_ids": identifiers("本事项计算结果 ID", 0, maxCalculations),
@@ -111,7 +111,7 @@ func answerSchema(signedIn, reviewed bool) schema {
 	if reviewed {
 		part["properties"].(schema)["web_ids"] = identifiers("guidance 引用 open_page 已读片段编号", 0, 3)
 	}
-	issues := list("按展示顺序提交整稿，最多 "+strconv.Itoa(maxIssues)+" 项，超出时删减次要内容", part, maxIssues)
+	issues := list("按展示顺序提交。单一目标概览优先三项：实操准备、最直接的解决途径、备选途径。按需追问。最多 "+strconv.Itoa(maxIssues)+" 项，超出时删减次要内容", part, maxIssues)
 	issues["minItems"] = 1
 	params := schema{"issues": issues, "note": schema{"type": "string", "description": "可选事项摘要", "maxLength": maxEventRunes}}
 	if signedIn {

@@ -109,6 +109,22 @@ func (b *turnBudget) reserve() agent.Reserve {
 	return r
 }
 
+// Keep scheduler jitter out of otherwise identical model requests.
+func remainingTimeHint(left time.Duration) string {
+	const (
+		urgent = 5 * time.Second
+		short  = 15 * time.Second
+	)
+	switch {
+	case left <= urgent:
+		return "剩余时间不足或等于5秒。"
+	case left <= short:
+		return "剩余时间在5至15秒。"
+	default:
+		return "剩余时间超过15秒。"
+	}
+}
+
 func (b *turnBudget) beforeModel(r agent.Request) agent.Request {
 	if len(r.Messages) == 0 || r.Messages[0].Role != agent.RoleSystem {
 		return r
@@ -130,8 +146,9 @@ func (b *turnBudget) beforeModel(r agent.Request) agent.Request {
 		if finalOnly {
 			left = agent.Reserve{}
 		}
-		ms := max(0, time.Until(b.deadline).Milliseconds())
-		hint += fmt.Sprintf("复核预留%d/%d/%d，扣除提交后可探索约%d/%d/%d，剩余时间%dms。", b.held.ModelCalls, b.held.ToolCalls, b.held.Tokens, left.ModelCalls, left.ToolCalls, left.Tokens, ms)
+		remaining := time.Until(b.deadline)
+		ms := max(0, remaining.Milliseconds())
+		hint += fmt.Sprintf("复核预留%d/%d/%d，扣除提交后可探索约%d/%d/%d。%s", b.held.ModelCalls, b.held.ToolCalls, b.held.Tokens, left.ModelCalls, left.ToolCalls, left.Tokens, remainingTimeHint(remaining))
 		tight := min(left.ModelCalls, left.ToolCalls) <= 1 || left.Tokens < b.submitCost
 		hint += b.progress.hint(finalOnly, tight)
 		if f.reviewed > 0 {
