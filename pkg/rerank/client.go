@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"time"
 )
 
@@ -69,14 +70,21 @@ func (c *Client) Rank(ctx context.Context, query string, docs []string) ([]int, 
 	order := make([]int, len(docs))
 	seen := make([]bool, len(docs))
 	previous := 1.0
+	tieStart := 0
 	for i, row := range reply.Output.Results {
 		if row.Index == nil || *row.Index < 0 || *row.Index >= len(docs) || seen[*row.Index] ||
 			row.Score == nil || *row.Score < 0 || *row.Score > previous {
 			return nil, invalid
 		}
+		// Preserve fusion rank within equal scores before the top-K cut.
+		if *row.Score != previous {
+			slices.Sort(order[tieStart:i])
+			tieStart = i
+		}
 		previous = *row.Score
 		seen[*row.Index] = true
 		order[i] = *row.Index
 	}
+	slices.Sort(order[tieStart:])
 	return order, nil
 }

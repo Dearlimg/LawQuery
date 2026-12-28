@@ -3,11 +3,13 @@ package corpus
 import (
 	"cmp"
 	"context"
+	"errors"
 	"maps"
 	"math"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -115,6 +117,63 @@ func (r *Repository) WarmIndex(ctx context.Context) error {
 	return err
 }
 
+type indexSlot struct {
+	mu      sync.Mutex
+	index   *lexicalIndex
+	pending *indexBuild
+}
+
+type indexBuild struct {
+	release int64
+	date    string
+	done    chan struct{}
+	index   *lexicalIndex
+	err     error
+}
+
+type indexLoader func(context.Context, int64, string) (*lexicalIndex, error)
+
+// Serialize builds per slot. A waiter can leave independently or take over
+// when the original request is canceled. Never share results across dates.
+func (slot *indexSlot) get(ctx context.Context, release int64, date string, load indexLoader) (*lexicalIndex, error) {
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		slot.mu.Lock()
+		if idx := slot.index; idx != nil && idx.release == release && idx.date == date {
+			slot.mu.Unlock()
+			return idx, nil
+		}
+		if build := slot.pending; build != nil {
+			slot.mu.Unlock()
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-build.done:
+			}
+			if build.release != release || build.date != date || errors.Is(build.err, context.Canceled) ||
+				errors.Is(build.err, context.DeadlineExceeded) {
+				continue
+			}
+			return build.index, build.err
+		}
+		build := &indexBuild{release: release, date: date, done: make(chan struct{})}
+		slot.pending = build
+		slot.mu.Unlock()
+
+		build.index, build.err = load(ctx, release, date)
+		slot.mu.Lock()
+		if build.err == nil && build.index != nil {
+			slot.index = build.index
+		}
+		slot.pending = nil
+		close(build.done)
+		slot.mu.Unlock()
+		return build.index, build.err
+	}
+}
+
 // Cache one immutable release/day. Recheck every selected ID against MySQL on every request.
 // Off-date searches don't displace the current index.
 func (r *Repository) lexicalFind(ctx context.Context, s Snapshot, release int64, date string, q Query) ([]Citation, error) {
@@ -122,18 +181,9 @@ func (r *Repository) lexicalFind(ctx context.Context, s Snapshot, release int64,
 	if date != s.VerifiedOn {
 		slot = &r.historical
 	}
-	idx := slot.Load()
-	if idx == nil || idx.release != release || idx.date != date {
-		if !r.building.CompareAndSwap(false, true) {
-			return nil, nil
-		}
-		defer r.building.Store(false)
-		var err error
-		idx, err = r.loadIndex(ctx, release, date)
-		if err != nil || idx == nil {
-			return nil, err
-		}
-		slot.Store(idx)
+	idx, err := slot.get(ctx, release, date, r.loadIndex)
+	if err != nil || idx == nil {
+		return nil, err
 	}
 	refs := idx.rank(q.Keyword, q.Topics)
 	if len(refs) == 0 {

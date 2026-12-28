@@ -14,6 +14,7 @@ func TestDashScope(t *testing.T) {
 	const ok = `{"output":{"results":[{"index":1,"relevance_score":0.9},{"index":0,"relevance_score":0.2}]}}`
 	for name, body := range map[string]string{
 		"ok":        ok,
+		"tie":       `{"output":{"results":[{"index":1,"relevance_score":0.9},{"index":0,"relevance_score":0.9}]}}`,
 		"duplicate": `{"output":{"results":[{"index":0,"relevance_score":1},{"index":0,"relevance_score":0}]}}`,
 		"missing":   `{"output":{"results":[{"relevance_score":1},{"index":1,"relevance_score":0}]}}`,
 		"outside":   `{"output":{"results":[{"index":2,"relevance_score":1},{"index":0,"relevance_score":0}]}}`,
@@ -53,7 +54,11 @@ func TestDashScope(t *testing.T) {
 			}
 			c.url = srv.URL
 			order, err := c.Rank(t.Context(), "问", []string{"甲", "乙"})
-			if name == "ok" {
+			if name == "tie" {
+				if err != nil || !slices.Equal(order, []int{0, 1}) {
+					t.Fatal(order, err)
+				}
+			} else if name == "ok" {
 				if err != nil || !slices.Equal(order, []int{1, 0}) {
 					t.Fatal(order, err)
 				}

@@ -8,11 +8,11 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -47,9 +47,8 @@ type Repository struct {
 	ranker     Reranker
 	db         *sql.DB
 	semantic   *semanticSearch
-	lexical    atomic.Pointer[lexicalIndex]
-	historical atomic.Pointer[lexicalIndex]
-	building   atomic.Bool
+	lexical    indexSlot
+	historical indexSlot
 }
 
 type Snapshot struct {
@@ -168,6 +167,9 @@ func (r *Repository) Find(ctx context.Context, s Snapshot, q Query) ([]Citation,
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
+		slog.InfoContext(ctx, "retrieval", "stage", "hybrid", "release", releaseID,
+			"vector_hits", len(semantic), "lexical_hits", len(lexical),
+			"vector_error", searchErr != nil, "lexical_error", lexErr != nil)
 		if len(lexical) > 0 || len(semantic) > 0 {
 			hits, err := r.rankCandidates(ctx, keyword, semantic, lexical)
 			if err != nil {
