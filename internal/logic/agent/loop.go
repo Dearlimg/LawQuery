@@ -300,6 +300,19 @@ func (check ToolCheck) apply(result *Result, full Limits, payload json.RawMessag
 	return check.Feedback, status.OK, false
 }
 
+// ModelHTTPError carries only the upstream status, never the response body.
+type ModelHTTPError int
+
+func (e ModelHTTPError) Error() string { return fmt.Sprintf("model returned HTTP %d", int(e)) }
+
+func providerStatus(err error) int {
+	var code ModelHTTPError
+	if errors.As(err, &code) {
+		return int(code)
+	}
+	return 0
+}
+
 func (r *Runner) modelTurn(ctx context.Context, request Request, reservation int, result *Result, observe func(Event), onChunk func(Chunk)) (Response, status.Code) {
 	streaming, ok := r.model.(StreamingModel)
 	if !ok || onChunk == nil {
@@ -313,6 +326,11 @@ func (r *Runner) modelTurn(ctx context.Context, request Request, reservation int
 			onChunk(chunk)
 		})
 	})
+	switch providerStatus(err) {
+	case 401, 402, 403, 429:
+		// Changing transport cannot repair access or quota failures.
+		return response, code
+	}
 	if code != status.ModelError || streamed || response.TotalTokens > 0 || errors.Is(err, ErrModelAccounting) {
 		return response, code
 	}
@@ -355,7 +373,7 @@ func (r *Runner) modelAttempt(ctx context.Context, request Request, reservation 
 	case overBudget:
 		code = status.TokenBudget
 	}
-	observe(Event{Kind: EventModel, Code: code, Duration: time.Since(started), Tokens: used})
+	observe(Event{Kind: EventModel, ProviderStatus: providerStatus(err), Code: code, Duration: time.Since(started), Tokens: used})
 	return response, code, err
 }
 

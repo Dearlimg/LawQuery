@@ -208,6 +208,8 @@ func TestStreamFallbackHonorsCancellationAndQuota(t *testing.T) {
 		{name: "provider failure", want: status.QuotaExhausted, fallback: 1},
 		{name: "quota refusal", want: status.QuotaExhausted},
 		{name: "accounting failure", want: status.ModelError},
+		{name: "forbidden", want: status.ModelError},
+		{name: "rate limited", want: status.ModelError},
 		{name: "cancellation", want: status.UserCancelled},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -220,6 +222,10 @@ func TestStreamFallbackHonorsCancellationAndQuota(t *testing.T) {
 					return ctx.Err()
 				case "quota refusal":
 					return status.ErrQuotaExhausted
+				case "forbidden":
+					return ModelHTTPError(403)
+				case "rate limited":
+					return ModelHTTPError(429)
 				case "accounting failure":
 					return ErrModelAccounting
 				default:

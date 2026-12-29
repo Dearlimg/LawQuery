@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"sort"
@@ -98,7 +97,7 @@ func (c *Client) doStream(ctx context.Context, body []byte, onChunk func(Chunk))
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 512))
-		return agent.Response{}, fmt.Errorf("model stream returned HTTP %d", resp.StatusCode)
+		return agent.Response{}, agent.ModelHTTPError(resp.StatusCode)
 	}
 	return decodeStream(ctx, resp.Body, onChunk)
 }

@@ -67,3 +67,18 @@ func TestDoesNotFollowRedirect(t *testing.T) {
 		t.Fatal("accepted redirect")
 	}
 }
+
+func TestAccessDeniedCarriesOnlyProviderStatus(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "private upstream text", http.StatusForbidden)
+	}))
+	defer server.Close()
+	c := New(server.URL, "secret", "test", time.Second)
+	_, completeErr := c.Complete(t.Context(), agent.Request{})
+	_, streamErr := c.Stream(t.Context(), agent.Request{}, nil)
+	for _, err := range []error{completeErr, streamErr} {
+		if err != agent.ModelHTTPError(http.StatusForbidden) || err.Error() != "model returned HTTP 403" {
+			t.Fatal("expected sanitized forbidden error")
+		}
+	}
+}

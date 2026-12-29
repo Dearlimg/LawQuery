@@ -134,6 +134,7 @@ type Result struct {
 }
 
 type Event struct {
+	ProviderStatus int
 	ValidationRule string
 	Kind           string
 	CallID         string

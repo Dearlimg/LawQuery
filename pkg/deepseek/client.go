@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"time"
@@ -84,7 +83,7 @@ func (c *Client) Complete(ctx context.Context, request agent.Request) (agent.Res
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		return agent.Response{}, fmt.Errorf("model returned HTTP %d", response.StatusCode)
+		return agent.Response{}, agent.ModelHTTPError(response.StatusCode)
 	}
 
 	data, err := io.ReadAll(io.LimitReader(response.Body, maxResponseBytes+1))
