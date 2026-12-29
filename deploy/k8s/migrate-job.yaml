@@ -24,7 +24,24 @@ spec:
       containers:
         - name: migrate
           image: lawquery-image
-          command: ["/usr/local/bin/lawqueryctl", "migrate", "up"]
+          # 新 Pod 启动时网络可能尚未就绪。只重试连接，迁移仍只执行一次。
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              wait_db() {
+                for attempt in 1 2 3 4 5 6 7 8; do
+                  if nc -w 2 "$2" "$3" </dev/null >/dev/null; then
+                    echo "$1 TCP ready (attempt $attempt)"
+                    return 0
+                  fi
+                  echo "$1 TCP unavailable (attempt $attempt)" >&2
+                  sleep 2
+                done
+                return 1
+              }
+              wait_db mysql "$MYSQL_HOST" "$MYSQL_PORT"
+              wait_db postgres "$POSTGRES_HOST" "$POSTGRES_PORT"
+              exec /usr/local/bin/lawqueryctl migrate up
           envFrom:
             - configMapRef:
                 name: lawquery-config

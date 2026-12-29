@@ -24,7 +24,19 @@ fi
 
 kubectl -n "$namespace" apply -f "$manifests/configmap.yaml"
 migration="$(render < "$manifests/migrate-job.yaml" | kubectl -n "$namespace" create -f - -o name)"
-if ! kubectl -n "$namespace" wait --for=condition=complete "$migration" --timeout=210s; then
+deadline=$((SECONDS + 210))
+completed=false
+while (( SECONDS < deadline )); do
+  conditions="$(kubectl -n "$namespace" get "$migration" --request-timeout=5s \
+    -o 'jsonpath={range .status.conditions[?(@.status=="True")]}{.type}{" "}{end}')" || conditions=""
+  case " $conditions " in
+    *" Failed "*) break ;;
+    *" Complete "*) completed=true; break ;;
+  esac
+  sleep 2
+done
+if [[ "$completed" != true ]]; then
+  echo "Migration failed or timed out: $migration" >&2
   kubectl -n "$namespace" get "$migration" -o wide || true
   kubectl -n "$namespace" logs "$migration" --all-containers=true --tail=50 || true
   exit 1
