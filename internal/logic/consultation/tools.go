@@ -164,7 +164,15 @@ func (s *runState) find(ctx context.Context, query corpus.Query) (json.RawMessag
 	if query.StatuteName != "" {
 		keyword = redact(query.StatuteName + " " + query.Article)
 	}
-	key, _ := json.Marshal([]string{query.Keyword, query.StatuteName, query.Article, query.ApplicableDate})
+	// Scope the cache to the pinned run and the complete search parameters.
+	cacheQuery := query
+	if key := corpus.ArticleKey(query.Article); key != "" {
+		cacheQuery.Article = key
+	}
+	key, err := json.Marshal(cacheQuery)
+	if err != nil {
+		return nil, agent.Rejection{Code: status.InvalidArguments}
+	}
 	queryKey := string(key)
 	started := time.Now()
 	queryID := ""

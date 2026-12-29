@@ -18,8 +18,7 @@ func budgetStop(reason status.Code) bool {
 // A verifier belongs to a single turn. It never composes a revision. Only
 // submit_answer can publish a complete draft, in the order supplied by the model.
 type answerFeedback struct {
-	submitted        bool
-	attempts         int
+	workflow
 	service          *Service
 	state            *runState
 	matter           matterState
@@ -52,43 +51,14 @@ type verification struct {
 	Instruction string         `json:"instruction,omitempty"`
 }
 
-// Allow one leading format repair before the first draft. A second malformed
-// envelope stops the run. Once reviewed, only one revision is ever allowed.
-const maxAnswerAttempts = 2
-
-func (h *turnHooks) limitAnswers(f *answerFeedback, stop context.CancelFunc) {
-	h.before = append(h.before, func(req agent.Request) agent.Request {
-		if f.submitted {
-			req.Tools = slices.DeleteFunc(slices.Clone(req.Tools), func(t agent.Definition) bool { return t.Name == "review_answer" })
-		}
-		return req
-	})
-	h.events = append(h.events, func(e agent.Event) {
-		if e.Kind != agent.EventTool || (e.Tool != submitAnswer && e.Tool != "review_answer") {
-			return
-		}
-		first := !f.submitted
-		f.submitted = true
-		if first && e.Code == status.InvalidArguments {
-			return
-		}
-		f.attempts++
-		if f.attempts < maxAnswerAttempts && e.Code != status.InvalidArguments {
-			return
-		}
-		switch e.Code {
-		case status.NeedsReview, status.InvalidArguments, status.InvalidCitation, status.TerminalMustBeAlone, status.ToolFailed, status.ToolUnavailable:
-			h.reason = status.TerminalRejected
-			stop()
-		}
-	})
-}
-
 func (f *answerFeedback) preview(ctx context.Context, raw json.RawMessage, used agent.Result) agent.ToolCheck {
+	f.move(validate)
 	return f.check(ctx, raw, used, false)
 }
 
 func (f *answerFeedback) submit(ctx context.Context, raw json.RawMessage, used agent.Result) agent.ToolCheck {
+	f.move(validate)
+	f.approvedFinal = false
 	return f.check(ctx, raw, used, true)
 }
 
@@ -101,6 +71,7 @@ func (f *answerFeedback) check(ctx context.Context, raw json.RawMessage, used ag
 		return agent.ToolCheck{Stop: status.InvalidModelOutput}
 	}
 	if final && len(problems) == 0 && bytes.Equal(f.approved, raw) {
+		f.approvedFinal = true
 		f.state.describe("沿用已通过预审的答复")
 		return agent.ToolCheck{}
 	}
@@ -168,6 +139,7 @@ func (f *answerFeedback) check(ctx context.Context, raw json.RawMessage, used ag
 	report.Accepted = eligible && report.Whole == wholePassed
 	if report.Accepted {
 		if final {
+			f.approvedFinal = true
 			return result
 		}
 		f.approved = slices.Clone(raw)

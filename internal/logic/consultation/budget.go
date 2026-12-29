@@ -27,11 +27,12 @@ const (
 // The runner is the sole hard limit. This mirror reports actual usage,
 // including nested reviews, and changes only the next request's reservation.
 type turnBudget struct {
-	left, held agent.Reserve
-	feedback   *answerFeedback
-	progress   retrievalProgress
-	deadline   time.Time
-	submitCost int
+	left, held    agent.Reserve
+	feedback      *answerFeedback
+	progress      retrievalProgress
+	deadline      time.Time
+	submitCost    int
+	slowestSearch time.Duration
 }
 
 func (h *turnHooks) useBudget(tools []agent.Tool, limits agent.Limits) *turnBudget {
@@ -57,6 +58,9 @@ func (h *turnHooks) useBudget(tools []agent.Tool, limits agent.Limits) *turnBudg
 			}
 		case agent.EventTool:
 			b.left.ToolCalls--
+			if e.Tool == searchStatutes && e.Code == status.OK {
+				b.slowestSearch = max(b.slowestSearch, e.Duration)
+			}
 		}
 	})
 	h.before = append(h.before, b.beforeModel)
@@ -110,10 +114,12 @@ func (b *turnBudget) reserve() agent.Reserve {
 }
 
 // Keep scheduler jitter out of otherwise identical model requests.
+const submissionWindow = 15 * time.Second
+
 func remainingTimeHint(left time.Duration) string {
 	const (
 		urgent = 5 * time.Second
-		short  = 15 * time.Second
+		short  = submissionWindow
 	)
 	switch {
 	case left <= urgent:
@@ -150,7 +156,19 @@ func (b *turnBudget) beforeModel(r agent.Request) agent.Request {
 		ms := max(0, remaining.Milliseconds())
 		hint += fmt.Sprintf("复核预留%d/%d/%d，扣除提交后可探索约%d/%d/%d。%s", b.held.ModelCalls, b.held.ToolCalls, b.held.Tokens, left.ModelCalls, left.ToolCalls, left.Tokens, remainingTimeHint(remaining))
 		tight := min(left.ModelCalls, left.ToolCalls) <= 1 || left.Tokens < b.submitCost
-		hint += b.progress.hint(finalOnly, tight)
+		// A slow search can consume the last opportunity for review. Signal
+		// the risk without taking away the agent's ability to close a critical gap.
+		timeRisk := !b.deadline.IsZero() && remaining <= submissionWindow+b.slowestSearch
+		hint += b.progress.hint(finalOnly, tight || timeRisk)
+		if !finalOnly && b.progress.statuteRounds > 0 {
+			if timeRisk {
+				hint += "再检索可能来不及复核。优先提交有依据的部分或追问，勿补猜。"
+			} else if b.progress.stalled == 1 {
+				hint += "本轮无新增，请先检查已读依据，仅补查关键缺口。"
+			} else if len(b.progress.read) > 0 && f.reviewed == 0 {
+				hint += "先判断已有依据能否回答原问题。足够就直接提交，避免逐条重复精查。"
+			}
+		}
 		if len(b.progress.read) > 0 && f.reviewed == 0 {
 			hint += "概览只写准备动作和直接途径。建议段不解释法律后果。每条途径一句话，条件和结论都要有本段依据。"
 		}
@@ -221,7 +239,7 @@ func (in reviewInput) estimate(limits agent.Limits) agent.Reserve {
 	in.Reviewed = maps.Clone(in.Reviewed)
 	for len(in.Claims) > 0 {
 		def := reviewTool(in.Claims...).Definition
-		turn, sent := in.fit(limits, def)
+		turn, sent, _ := in.pack(limits, def)
 		plan.ModelCalls++
 		plan.ToolCalls++
 		if len(sent) == 0 {

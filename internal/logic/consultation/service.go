@@ -242,6 +242,7 @@ func (s *Service) run(ctx context.Context, input Input, history []Turn, progress
 	hooks.guardTools(tools)
 	hooks.useCorrections(tools, stop)
 	if state.feedback != nil {
+		state.feedback.audit = state.audit
 		hooks.limitAnswers(state.feedback, stop)
 	}
 	budget := hooks.useBudget(tools, s.limits)
@@ -315,10 +316,16 @@ func (s *Service) run(ctx context.Context, input Input, history []Turn, progress
 	if bridge != nil {
 		onChunk = bridge.onChunk
 	}
+	if state.feedback != nil {
+		state.feedback.move(investigate)
+	}
 	run := runner.RunTurn(runCtx, turn, hooks.observe, onChunk)
 	tokens = run.Tokens
 	if hooks.reason != "" && ctx.Err() == nil {
 		run.StopReason = hooks.reason
+	}
+	if state.feedback != nil {
+		run.StopReason = state.feedback.finish(run.StopReason)
 	}
 	if run.StopReason == status.ToolCorrectionLimit && ctx.Err() == nil && (state.feedback == nil || len(state.feedback.fallback) == 0) {
 		result.StopReason = status.ToolCorrectionLimit

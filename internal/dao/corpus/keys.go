@@ -143,4 +143,7 @@ func (c Citation) MatchesArticle(label string) bool {
 }
 
 // ValidArticle checks a locator using the same normalization as exact lookup.
+// ArticleKey returns the canonical exact lookup key, or empty for an invalid label.
+func ArticleKey(label string) string { return articleKey(label) }
+
 func ValidArticle(label string) bool { return articleKey(label) != "" }

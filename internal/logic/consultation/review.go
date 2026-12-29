@@ -32,6 +32,7 @@ type reviewClaim struct {
 }
 
 type reviewInput struct {
+	draft          string
 	Ordered        []string         `json:"ordered_draft,omitempty"`
 	Recent         []reviewExchange `json:"recent_dialogue,omitempty"`
 	Reviewed       map[int]string   `json:"reviewed_paragraphs,omitempty"`
@@ -80,7 +81,7 @@ func reviewable(i Issue) bool { return !i.notice }
 
 func (s *runState) reviewData(m matterState, issues []Issue) reviewInput {
 	in := reviewInput{
-		audit: s.audit, Question: s.question, Matter: m,
+		draft: draftID(issues), audit: s.audit, Question: s.question, Matter: m,
 		ParagraphCount: len(issues), Statutes: make(map[string]candidate),
 	}
 	for i, item := range issues {
@@ -454,14 +455,15 @@ func (s *Service) review(
 		tool := reviewTool(input.Claims...)
 		view := input
 		view.Claims = input.Claims[:min(batchLimit, len(input.Claims))]
-		turn, sent := view.fit(limits, tool.Definition)
+		turn, sent, anchors := view.pack(limits, tool.Definition)
 		if len(sent) == 0 {
 			if pass == 0 {
 				total.StopReason = status.TokenBudget
 			}
 			break
 		}
-		runner, err := agent.New(s.model, []agent.Tool{tool}, limits)
+		probe := &reviewFormat{Model: s.model}
+		runner, err := agent.New(probe, []agent.Tool{tool}, limits)
 		if err != nil {
 			total.StopReason = status.InvalidModelOutput
 			break
@@ -476,6 +478,12 @@ func (s *Service) review(
 				c := parameterError(e, tool.Definition.Parameters)
 				input.Correction = &c
 				malformed = e.ValidationRule == "json_object"
+				if malformed {
+					c.Message += probe.hint()
+					if a := input.audit; a != nil && a.logger != nil {
+						a.logger.Info("consultation review format", "run_id", a.runID, "category", probe.category)
+					}
+				}
 			}
 		}, nil)
 		if run.StopReason == status.TerminalRejected {
@@ -520,6 +528,10 @@ func (s *Service) review(
 		if json.Unmarshal([]byte(turn.Question.Content), &shown) != nil {
 			total.StopReason = status.InternalError
 			break
+		}
+		resolved, invalid := anchors.resolve(batch)
+		if a := input.audit; len(anchors) > 0 && a != nil && a.logger != nil {
+			a.logger.Info("consultation anchors", "run_id", a.runID, "resolved", resolved, "invalid", invalid)
 		}
 		retry := input.collect(shown, batch, &checked)
 		// Retrying a malformed anchor must not give an unchanged draft a
