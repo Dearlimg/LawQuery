@@ -123,6 +123,7 @@ func run(ctx context.Context, logger *slog.Logger) error {
 		Redis:    func(ctx context.Context) error { return cache.Ping(ctx).Err() },
 		Postgres: migrations.Check(postgres),
 	},
+		controller.WithCorpusGraph(repository.Graph),
 		controller.WithConsultations(service),
 		controller.WithRequestLogger(logger),
 		controller.WithSecureCookie(cfg.SecureCookie),

@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"LawQuery/internal/dao/corpus"
 	"LawQuery/internal/status"
 	"LawQuery/internal/web"
 	"github.com/gin-gonic/gin"
@@ -19,6 +20,12 @@ type Dependencies struct {
 	MySQL    func(context.Context) error
 	Redis    func(context.Context) error
 	Postgres func(context.Context) error
+}
+
+type graphLoader func(context.Context) (corpus.Graph, error)
+
+func WithCorpusGraph(load graphLoader) Option {
+	return func(o *Options) { o.graph = load }
 }
 
 func WithRequestLogger(logger *slog.Logger) Option {
@@ -60,6 +67,19 @@ func New(deps Dependencies, opts ...Option) *gin.Engine {
 	router.NoRoute(func(c *gin.Context) { respond(c, status.NotFound, nil) })
 	router.NoMethod(func(c *gin.Context) { respond(c, status.MethodNotAllowed, nil) })
 	web.Register(router)
+	if options.graph != nil {
+		router.GET("/api/v1/corpus/graph", func(c *gin.Context) {
+			const graphTimeout = 6 * time.Second
+			ctx, cancel := context.WithTimeout(c.Request.Context(), graphTimeout)
+			defer cancel()
+			graph, err := options.graph(ctx)
+			if err != nil {
+				respond(c, status.Unavailable, nil)
+				return
+			}
+			respond(c, status.OK, graph)
+		})
+	}
 	if options.workspace == nil {
 		registerConsultations(router, options)
 	} else {

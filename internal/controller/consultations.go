@@ -51,6 +51,7 @@ type progressConsultant interface {
 }
 
 type Options struct {
+	graph         graphLoader
 	requestLogger *slog.Logger
 	Consultant    Consultant
 	SecureCookie  bool

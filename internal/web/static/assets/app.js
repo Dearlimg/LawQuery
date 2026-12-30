@@ -36,7 +36,7 @@ const modes = {
     action: '发送', hint: 'Enter 发送 · Shift + Enter 换行',
   },
   [routes.source]: {
-    label: '法条原文', heading: '查找法条原文',
+    label: '法律图谱', heading: '查找法条原文',
     description: '按法规名称和条文编号检索。查询历史版本时，可填写适用日期。',
     action: '查询原文', hint: '适用日期可选',
   },
@@ -140,7 +140,157 @@ function showNotice(text = '', reconnect = false) {
   byId('reload-session').hidden = !reconnect;
 }
 
+const graph = byId('graph');
+const graphToggle = byId('graph-toggle');
+
+const topicNames = new Map(Object.entries({
+  labor: '劳动用工', rental: '房屋租赁', injury: '人身损害', family: '婚姻家庭',
+  contract: '合同', property: '物权', tort: '侵权责任', criminal: '刑事法律',
+  personality: '人格权', inheritance: '继承', civil_general: '民法总则', general: '综合法规',
+}));
+
+function graphButton(label, action, style = 'text-button') {
+  const button = element('button', style, label);
+  button.type = 'button';
+  button.addEventListener('click', action);
+  return button;
+}
+
+let graphRequest = 0;
+async function loadGraph() {
+  const request = ++graphRequest;
+  graph.textContent = '正在读取 Agent 法库…';
+  const result = await api('/api/v1/corpus/graph').catch(() => null);
+  if (request !== graphRequest) return;
+  if (result?.code !== 'ok' || !result.data?.nodes?.length) {
+    graph.replaceChildren(result?.code === 'ok' ? '当前快照暂无可浏览法条。' : '法库目录暂时不可用。', graphButton('重新加载', loadGraph));
+    return;
+  }
+  const { nodes, snapshot, verified_on } = result.data;
+  const topics = new Map();
+  for (const node of nodes) {
+    if (!topics.has(node.topic)) topics.set(node.topic, []);
+    topics.get(node.topic).push(node);
+  }
+  const total = nodes.reduce((sum, n) => sum + n.articles.length, 0);
+  const title = element('h1', '', '法律知识图谱');
+  const info = element('p', '', 'Agent 可检索 · ' + new Set(nodes.map(n => n.title)).size + ' 部法规 · ' + total + ' 条 · 快照 ' + snapshot + '（' + verified_on + '）');
+  const trail = element('nav', 'graph-nav');
+  const map = element('div', 'graph-map');
+  graph.replaceChildren(title, info, trail, map);
+
+  function articleLabel(key) {
+    const [number, extra] = key.split('-');
+    return '第' + number + '条' + (extra ? '之' + extra : '');
+  }
+
+  function selectArticle(doc, key) {
+    statute.value = doc.title;
+    article.value = articleLabel(key);
+    applicableDate.value = verified_on;
+    for (const field of [statute, article, applicableDate]) syncField(field);
+    showGraph(false);
+    syncControls();
+    if (!send.disabled && !send.hidden) form.requestSubmit();
+    else focusInput();
+  }
+
+  function draw(topic, doc, range) {
+    const name = key => topicNames.get(key) || key || '未分类';
+    const docs = topics.get(topic);
+    const keys = range || doc?.articles;
+    const branches = [];
+    const limit = 12;
+    if (!docs) {
+      for (const [key, laws] of topics) {
+        branches.push([name(key), laws.length + ' 部 · ' + laws.reduce((sum, law) => sum + law.articles.length, 0) + ' 条', () => draw(key)]);
+      }
+    } else if (!doc) {
+      for (const law of docs) branches.push([law.title, law.articles.length + ' 条', () => draw(topic, law)]);
+    } else if (keys.length > limit) {
+      const size = Math.ceil(keys.length / limit);
+      for (let i = 0; i < keys.length; i += size) {
+        const part = keys.slice(i, i + size);
+        branches.push([part[0] + ' 至 ' + part.at(-1) + ' 条', part.length + ' 条', () => draw(topic, doc, part)]);
+      }
+    } else {
+      for (const key of keys) branches.push([articleLabel(key), '查看原文', () => selectArticle(doc, key)]);
+    }
+    function page(index) {
+      trail.replaceChildren(graphButton('全部领域', () => draw()));
+      if (docs) trail.append(' / ', graphButton(name(topic), () => draw(topic)));
+      if (doc) trail.append(' / ', graphButton(doc.title, () => draw(topic, doc)));
+      if (doc) {
+        const related = nodes.filter(other => other.title === doc.title && other.topic !== topic);
+        if (related.length) trail.append('同法其他领域');
+        for (const other of related) {
+          trail.append(graphButton(name(other.topic), () => draw(other.topic, other)));
+        }
+      }
+      if (branches.length > limit) {
+        const pages = Math.ceil(branches.length / limit);
+        if (index) trail.append(graphButton('上一页', () => page(index - 1)));
+        trail.append((index + 1) + ' / ' + pages);
+        if (index + 1 < pages) trail.append(graphButton('下一页', () => page(index + 1)));
+      }
+      const hub = element('strong', 'graph-hub', doc?.title || (docs ? name(topic) : 'Agent 法库'));
+      const edges = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      edges.setAttribute('aria-hidden', 'true');
+      map.replaceChildren(edges, hub);
+      for (const [label, detail, click] of branches.slice(index * limit, (index + 1) * limit)) {
+        const node = graphButton(label, click, 'graph-node');
+        node.append(element('small', '', detail));
+        map.append(node);
+      }
+      if (graph.hidden) return;
+      stage.scrollTop = 0;
+      graph.focus({ preventScroll: true });
+      connectGraph();
+    }
+    page(0);
+  }
+  draw();
+}
+
+function connectGraph() {
+  const hub = graph.querySelector('.graph-hub');
+  if (graph.hidden || !hub) return;
+  const svg = graph.querySelector('svg');
+  const x = hub.offsetLeft + hub.offsetWidth / 2;
+  const y = hub.offsetTop + hub.offsetHeight / 2;
+  svg.replaceChildren();
+  for (const node of graph.querySelectorAll('.graph-node')) {
+    const a = node.offsetLeft + node.offsetWidth / 2;
+    const b = node.offsetTop + node.offsetHeight / 2;
+    const path = document.createElementNS(svg.namespaceURI, 'path');
+    path.setAttribute('d', 'M' + x + ',' + y + ' C' + (x+a)/2 + ',' + y + ' ' + (x+a)/2 + ',' + b + ' ' + a + ',' + b);
+    svg.append(path);
+  }
+}
+new ResizeObserver(connectGraph).observe(graph);
+
+function showGraph(open) {
+  graph.hidden = !open;
+  if (!open && mode !== routes.source) graphRequest++;
+  form.hidden = open;
+  graphToggle.hidden = mode !== routes.source;
+  graphToggle.textContent = open ? '按条号或日期查原文' : '返回法律图谱';
+  renderVisibility();
+  if (open) {
+    expandOutline(false);
+    connectGraph();
+    jumpLatest.hidden = true;
+    stage.scrollTop = 0;
+  }
+}
+
+graphToggle.addEventListener('click', () => {
+  showGraph(graph.hidden);
+  focusInput();
+});
+
 function focusInput() {
+  if (!graph.hidden) return graph.focus({ preventScroll: true });
   (mode === routes.source ? statute : message).focus({ preventScroll: true });
 }
 
@@ -172,6 +322,8 @@ function setMode(nextMode, focus = false) {
   byId('compose-hint').textContent = current.hint;
   message.disabled = source;
   for (const field of [statute, article, applicableDate]) field.disabled = !source;
+  showGraph(source);
+  if (source) loadGraph();
   syncControls();
   if (focus) {
     setDrawer(false);
@@ -227,13 +379,14 @@ function syncField(field) {
 
 function renderVisibility() {
   const empty = turns.length === 0;
-  conversation.hidden = empty;
-  byId('welcome').hidden = !empty;
-  outline.hidden = turns.length < 2;
+  conversation.hidden = empty || !graph.hidden;
+  byId('welcome').hidden = !empty || !graph.hidden;
+  outline.hidden = turns.length < 2 || !graph.hidden;
   message.placeholder = empty ? '描述你的问题，请隐去个人信息。' : '继续追问，请隐去个人信息。';
 }
 
 function scrollLatest() {
+  if (!graph.hidden) return;
   followLatest = true;
   stage.scrollTop = stage.scrollHeight;
   jumpLatest.hidden = true;
@@ -274,6 +427,7 @@ function markQuestion() {
 new ResizeObserver(markQuestion).observe(conversation);
 
 stage.addEventListener('scroll', () => {
+  if (!graph.hidden) return;
   markQuestion();
   followLatest = stage.scrollHeight - stage.scrollTop - stage.clientHeight < 80;
   jumpLatest.hidden = !turns.length || followLatest;
@@ -306,6 +460,7 @@ function addTurn(text, newTurn = false) {
   historyButton.title = text;
   historyButton.addEventListener('click', () => {
     expandOutline(false);
+    if (!graph.hidden) setMode(routes.agent);
     scrollToItem(node, 'start');
   });
   const historyItem = element('li');
@@ -814,7 +969,9 @@ async function loadHistory(before = '') {
   }
   byId('empty-history').hidden = Boolean(page.items?.length);
   for (const item of page.items || []) addAction(item.title || '未命名咨询', async () => {
-    restoreConversation(await accountRequest(conversationPath() + '/' + encodeURIComponent(item.id)));
+    const saved = await accountRequest(conversationPath() + '/' + encodeURIComponent(item.id));
+    if (!graph.hidden) setMode(routes.agent);
+    restoreConversation(saved);
     setDrawer(false);
     focusInput();
   }, item.id);

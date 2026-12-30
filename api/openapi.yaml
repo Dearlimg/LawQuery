@@ -13,6 +13,37 @@ info:
     (not_found) and unsupported methods on known paths return 405
     (method_not_allowed). Both errors have null data.
 paths:
+  /api/v1/corpus/graph:
+    get:
+      operationId: corpusGraph
+      responses:
+        '200':
+          description: Active Agent catalog grouped by statute and indexed topic.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code: {const: ok}
+                  message: {type: string}
+                  request_id: {type: string}
+                  data:
+                    type: object
+                    required: [snapshot, verified_on, nodes]
+                    properties:
+                      snapshot: {type: string}
+                      verified_on: {type: string, format: date}
+                      nodes:
+                        type: array
+                        items:
+                          type: object
+                          required: [title, topic, articles]
+                          properties:
+                            title: {type: string}
+                            topic: {type: string}
+                            articles: {type: array, items: {type: string}}
+        '503':
+          $ref: '#/components/responses/DependencyUnavailable'
   /health/live:
     get:
       operationId: liveness

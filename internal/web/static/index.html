@@ -61,7 +61,7 @@
         <svg class="icon" aria-hidden="true"><use href="#icon-chat"/></svg>咨询助手
       </button>
       <button type="button" class="nav-button" data-mode="source_lookup" aria-pressed="false">
-        <svg class="icon" aria-hidden="true"><use href="#icon-book"/></svg>法条原文
+        <svg class="icon" aria-hidden="true"><use href="#icon-book"/></svg>法律图谱
       </button>
     </nav>
 
@@ -108,6 +108,7 @@
     </header>
 
     <section id="stage" class="stage" aria-label="咨询工作区">
+      <section id="graph" class="measure" aria-label="法律知识图谱" tabindex="-1" hidden></section>
       <div id="welcome" class="welcome measure">
         <h1 id="welcome-title">从你的问题开始。</h1>
         <p id="welcome-description">描述你的法律问题，可查劳动、合同、婚姻、继承等领域的法律依据。</p>
@@ -136,6 +137,7 @@
           <p id="notice-text" role="status"></p>
           <button id="reload-session" class="text-button" type="button" hidden>重新连接</button>
         </div>
+        <button type="button" id="graph-toggle" class="secondary-button" hidden>返回图谱</button>
         <form id="composer" class="composer" aria-label="提交咨询">
           <div id="agent-fields" class="agent-fields">
             <label for="message" class="visually-hidden">咨询问题</label>
