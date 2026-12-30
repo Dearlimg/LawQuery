@@ -200,18 +200,18 @@ async function loadGraph() {
     const docs = topics.get(topic);
     const keys = range || doc?.articles;
     const branches = [];
-    const limit = 12;
+    const limit = map.clientWidth < 600 ? 6 : 12;
     if (!docs) {
       for (const [key, laws] of topics) {
-        branches.push([name(key), laws.length + ' 部 · ' + laws.reduce((sum, law) => sum + law.articles.length, 0) + ' 条', () => draw(key)]);
+        branches.push([name(key), laws.length + ' 部 · ' + laws.reduce((sum, law) => sum + law.articles.length, 0) + ' 条', () => draw(key), laws.length]);
       }
     } else if (!doc) {
-      for (const law of docs) branches.push([law.title, law.articles.length + ' 条', () => draw(topic, law)]);
+      for (const law of docs) branches.push([law.title, law.articles.length + ' 条', () => draw(topic, law), law.articles.length]);
     } else if (keys.length > limit) {
       const size = Math.ceil(keys.length / limit);
       for (let i = 0; i < keys.length; i += size) {
         const part = keys.slice(i, i + size);
-        branches.push([part[0] + ' 至 ' + part.at(-1) + ' 条', part.length + ' 条', () => draw(topic, doc, part)]);
+        branches.push([part[0] + ' 至 ' + part.at(-1) + ' 条', part.length + ' 条', () => draw(topic, doc, part), part.length]);
       }
     } else {
       for (const key of keys) branches.push([articleLabel(key), '查看原文', () => selectArticle(doc, key)]);
@@ -236,11 +236,17 @@ async function loadGraph() {
       const hub = element('strong', 'graph-hub', doc?.title || (docs ? name(topic) : 'Agent 法库'));
       const edges = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
       edges.setAttribute('aria-hidden', 'true');
-      map.replaceChildren(edges, hub);
-      for (const [label, detail, click] of branches.slice(index * limit, (index + 1) * limit)) {
-        const node = graphButton(label, click, 'graph-node');
+      const plane = element('div', 'graph-plane');
+      plane.append(edges, hub);
+      map.replaceChildren(plane);
+      graphViewport(map, plane);
+      for (const [label, detail, click, count] of branches.slice(index * limit, (index + 1) * limit)) {
+        const node = graphButton('', click, 'graph-node');
+        node.append(element('span', '', label));
         node.append(element('small', '', detail));
-        map.append(node);
+        node.dataset.count = count || 0;
+        node.title = label + ' · ' + detail;
+        plane.append(node);
       }
       if (graph.hidden) return;
       stage.scrollTop = 0;
@@ -252,20 +258,95 @@ async function loadGraph() {
   draw();
 }
 
-function connectGraph() {
-  const hub = graph.querySelector('.graph-hub');
-  if (graph.hidden || !hub) return;
-  const svg = graph.querySelector('svg');
-  const x = hub.offsetLeft + hub.offsetWidth / 2;
-  const y = hub.offsetTop + hub.offsetHeight / 2;
-  svg.replaceChildren();
-  for (const node of graph.querySelectorAll('.graph-node')) {
-    const a = node.offsetLeft + node.offsetWidth / 2;
-    const b = node.offsetTop + node.offsetHeight / 2;
-    const path = document.createElementNS(svg.namespaceURI, 'path');
-    path.setAttribute('d', 'M' + x + ',' + y + ' C' + (x+a)/2 + ',' + y + ' ' + (x+a)/2 + ',' + b + ' ' + a + ',' + b);
-    svg.append(path);
+function graphViewport(map, plane) {
+  let x = 0, y = 0, zoom = 1, drag;
+  function render() {
+    plane.style.transform = 'translate(' + x + 'px,' + y + 'px) scale(' + zoom + ')';
   }
+  function reset() {
+    x = y = 0;
+    zoom = 1;
+    render();
+  }
+  function scale(factor, dx = 0, dy = 0) {
+    const next = Math.min(3, Math.max(.6, zoom * factor));
+    x = dx + (x - dx) * next / zoom;
+    y = dy + (y - dy) * next / zoom;
+    zoom = next;
+    render();
+  }
+  const controls = element('div', 'graph-controls');
+  for (const [label, title, action] of [
+    ['−', '缩小', () => scale(.8)], ['＋', '放大', () => scale(1.25)], ['复位', '复位', reset],
+  ]) {
+    const button = graphButton(label, action, 'graph-control');
+    button.title = title;
+    button.setAttribute('aria-label', title);
+    controls.append(button);
+  }
+  map.append(controls);
+  map.onwheel = e => {
+    if (e.ctrlKey) return;
+    e.preventDefault();
+    const rect = map.getBoundingClientRect();
+    scale(Math.exp(-e.deltaY * .0015), e.clientX - rect.left - rect.width / 2, e.clientY - rect.top - rect.height / 2);
+  };
+  map.onpointerdown = e => {
+    if (!e.isPrimary || e.button || e.target.closest('button')) return;
+    map.setPointerCapture(e.pointerId);
+    drag = { id: e.pointerId, x: e.clientX - x, y: e.clientY - y };
+  };
+  map.onpointermove = e => {
+    if (drag?.id !== e.pointerId) return;
+    x = e.clientX - drag.x;
+    y = e.clientY - drag.y;
+    render();
+  };
+  map.onlostpointercapture = () => { drag = null; };
+  plane.onfocusin = e => {
+    if (e.target.matches(':focus-visible')) reset();
+  };
+}
+
+function connectGraph() {
+  const plane = graph.querySelector('.graph-plane');
+  if (graph.hidden || !plane) return;
+  const svg = plane.querySelector('svg');
+  const nodes = [...plane.querySelectorAll('.graph-node')];
+  const w = plane.clientWidth, h = plane.clientHeight;
+  const narrow = w < 600;
+  svg.replaceChildren();
+  nodes.forEach((node, i) => {
+    const angle = 2 * Math.PI * i / nodes.length - Math.PI / 2;
+    const radius = narrow ? 1 : [.96, .82, 1, .87, .94][i % 5];
+    const x = w / 2 + Math.cos(angle) * (w / 2 - (narrow ? 50 : 98)) * radius;
+    const y = h / 2 + Math.sin(angle) * (h / 2 - 94) * radius;
+    node.style.left = x + 'px';
+    node.style.top = y + 'px';
+    const count = Number(node.dataset.count);
+    node.style.setProperty('--dot', Math.min(22, 10 + Math.sqrt(count) * 2) + 'px');
+    const group = document.createElementNS(svg.namespaceURI, 'g');
+    const line = document.createElementNS(svg.namespaceURI, 'path');
+    let d = 'M' + w / 2 + ',' + h / 2 + 'L' + x + ',' + y;
+    // Limit child previews while showing exact totals on each branch.
+    for (let j = 0; j < Math.min(count, 24); j++) {
+      // Leave the sector below the node clear for its caption.
+      const a = Math.PI + ((j * .618 + i * .13) % 1) * Math.PI;
+      const r = (17 + Math.sqrt(j) * 8) * (narrow ? .55 : 1);
+      const cx = x + Math.cos(a) * r, cy = y + Math.sin(a) * r;
+      d += 'M' + x + ',' + y + 'L' + cx + ',' + cy;
+      const dot = document.createElementNS(svg.namespaceURI, 'circle');
+      dot.setAttribute('cx', cx);
+      dot.setAttribute('cy', cy);
+      dot.setAttribute('r', narrow ? 2 : 3);
+      group.append(dot);
+    }
+    line.setAttribute('d', d);
+    group.prepend(line);
+    svg.append(group);
+    node.onmouseenter = node.onfocus = () => group.classList.add('lit');
+    node.onmouseleave = node.onblur = () => group.classList.remove('lit');
+  });
 }
 new ResizeObserver(connectGraph).observe(graph);
 

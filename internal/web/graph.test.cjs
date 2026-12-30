@@ -34,6 +34,11 @@ test('Browse indexed topics, law and appended article', async t => {
       return route.fulfill({ json: envelope({ route: 'source_lookup', status: 'answered', issues: [] }) });
     });
     await page.goto('https://lawquery.test/workspace?mode=source');
+    const plane = page.locator('.graph-plane');
+    await page.getByRole('button', { name: '放大', exact: true }).click();
+    assert.match(await plane.getAttribute('style'), /scale\(1\.25\)/);
+    await page.locator('.graph-controls').getByText('复位').click();
+    assert.match(await plane.getAttribute('style'), /scale\(1\)/);
     for (const label of ['劳动用工', '示例法', '第47条之1']) {
       await page.locator('.graph-node').filter({ hasText: label }).waitFor();
       assert.equal(await page.locator('#composer').isVisible(), false);
