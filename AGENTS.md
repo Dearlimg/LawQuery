@@ -17,6 +17,11 @@ LawQuery 是面向中国大陆通用法律检索与咨询的毕业设计。Go/Gi
 - 配置由环境变量注入。仓库只保存示例值，真实数据库凭证、API Key、SSH 私钥和 kubeconfig 放在本地忽略文件或部署环境 Secret 中。bad case 使用合成或脱敏数据。
 - 新增 JSON 接口走统一响应函数，应用码在 `internal/status` 集中定义。将有业务含义的阈值和时限提取为命名常量或启动配置。
 
+## 前端动效
+
+- 为 `internal/web` 设计交互动效时，使用 [ui-motion](https://github.com/linyi-ui/ui-motion-skill/tree/main/skills/ui-motion) 技能。安装后从 `~/.codex/skills/ui-motion/references/motions.md` 按场景查找。
+- 如需为法条原文添加收藏入口，参考[第 270 号「织带书签」](https://github.com/linyi-ui/ui-motion-skill/blob/d180000aba1721af90e7468f09babc0c0c46d40a/skills/ui-motion/references/motions/收藏与回应.md#m270)。织带伸出表示已收藏，收回表示取消收藏，正文位置保持不变。
+
 ## Bad case
 
 - 2026-12-27 合成双来源问题在 5 次模型调用、单次输出 256 token 的限制下，固定预留只能复核 1 批，另一段缺判定。咨询层按送达结果反馈检索增量，按原文和草稿估算复核批次。配对测试两组均读到两条依据，动态预留完成两批复核。回归见 TestTwoReviewBatchesVersusFixedReserve、TestSearchProgressPerDeliveredRound、TestTightBudgetPreservesFirstRequest 和 TestRevisionUsesDraftBatchesAndWholeFeedback。结果限于模拟模型，参见[预算说明](internal/logic/consultation/prompts/README.md)。
