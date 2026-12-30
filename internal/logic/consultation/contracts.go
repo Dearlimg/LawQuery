@@ -149,6 +149,7 @@ func reviewSchema(withReferences, withParts bool) schema {
 		"quotes":       list("逐条引文，无则 []", anchor, maxCitations),
 	}, "index", "verdict", "quotes", "facts")
 	if withParts {
+		check["properties"].(schema)["unsupported_parts"] = list("仅 mixed，缺依据的 parts 序号，从 1 起", schema{"type": "integer", "minimum": 1, "maximum": maxIssueRunes}, maxIssueRunes)
 		check["properties"].(schema)["proof"] = list("有 parts 且通过时，逐句给直接支持它的法条 ID，同序等长，可重复。缺依据判 mixed。", textParam("来自本段 quotes 的 ID", 128), maxIssueRunes)
 	}
 	checks := list("每段恰好一次", check, maxIssues)

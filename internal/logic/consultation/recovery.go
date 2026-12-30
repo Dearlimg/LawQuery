@@ -38,10 +38,11 @@ type answerFeedback struct {
 }
 
 type issueFinding struct {
-	Index   int    `json:"index"`
-	ID      string `json:"issue_id"`
-	Verdict string `json:"verdict"`
-	Reason  string `json:"reason,omitempty"`
+	Unsupported []string `json:"unsupported_fragments,omitempty"`
+	Index       int      `json:"index"`
+	ID          string   `json:"issue_id"`
+	Verdict     string   `json:"verdict"`
+	Reason      string   `json:"reason,omitempty"`
 }
 
 type verification struct {
@@ -170,6 +171,9 @@ func (f *answerFeedback) check(ctx context.Context, raw json.RawMessage, used ag
 			item.Reason = "本段未完成核验。精简至有直接依据的核心结论，删除其余推断和无关引用。"
 		}
 	}
+	// Keep every issue ID. A secondary claim need not remain a legal
+	// conclusion when another paragraph already supplies a verified route.
+	hasSupportedRule := slices.ContainsFunc(safe, func(i Issue) bool { return i.Status == status.Answered && i.withheld == "" && len(i.CitationIDs) > 0 })
 	for _, j := range checked.Checks {
 		item := &report.Findings[j.Index]
 		if item.Verdict != "unverified" {
@@ -181,12 +185,36 @@ func (f *answerFeedback) check(ctx context.Context, raw json.RawMessage, used ag
 		}
 		issue := issues[j.Index]
 		uncitedAdvice := issue.Status == status.Guidance && len(issue.WebIDs)+len(issue.CitationIDs) == 0
+		if j.Verdict == "mixed" && issue.Status == status.Answered {
+			item.Unsupported = unsupportedFragments(issue.Text, j.UnsupportedParts)
+			if a := f.state.audit; a != nil && a.logger != nil {
+				a.logger.Info("consultation mixed claim", "run_id", a.runID, "issue_index", j.Index, "parts", len(claimParts(issue.Text)), "located", len(item.Unsupported), "citation_count", len(issue.CitationIDs))
+			}
+			if hasSupportedRule {
+				item.Reason += " 已有通过的法律段。若已覆盖核心诉求，本项保留 issue_id，改写成独立可做的核实步骤 guidance，citation_ids 留空，不再断言附加法律后果。用户明确要求的独立问题仍须回答或说明缺口。"
+			} else {
+				item.Reason += " 仅保留原文能直接支持的核心结论，删去缺依据的分句及依赖它的推论，保留必要条件。无独立结论时改为追问或说明缺口，不能仅换措辞。"
+			}
+		}
 		if j.Verdict == "mixed" && uncitedAdvice {
 			item.Reason += " 请改写本项 guidance，只留具体准备动作或沟通话术，删掉附带的法律效果。原样重交无法通过。"
 		}
 	}
 	result.Feedback, _ = json.Marshal(report)
 	return result
+}
+
+// Only echo text from the current draft. These are editing hints, never
+// instructions for automatic deletion or acceptance of the remaining text.
+func unsupportedFragments(text string, indices []int) []string {
+	parts := claimParts(text)
+	var selected []string
+	for _, n := range indices {
+		if n > 0 && n <= len(parts) && !slices.Contains(selected, parts[n-1]) {
+			selected = append(selected, parts[n-1])
+		}
+	}
+	return selected
 }
 
 func sameParagraph(a, b Issue) bool {
@@ -244,6 +272,9 @@ func (f *answerFeedback) verify(ctx context.Context, data reviewInput, used agen
 	byIndex := make(map[int]reviewClaim, len(data.Claims))
 	for _, claim := range data.Claims {
 		if prior, ok := f.denied[claim.key()]; ok {
+			if a := f.state.audit; a != nil && a.logger != nil {
+				a.logger.Info("consultation repeated rejection", "run_id", a.runID, "issue_index", claim.Index)
+			}
 			prior.Index = claim.Index
 			cached = append(cached, prior)
 			continue

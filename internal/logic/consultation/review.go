@@ -53,13 +53,14 @@ type passageQuote struct {
 }
 
 type judgment struct {
-	Proof       []string       `json:"proof,omitempty"`
-	Reason      string         `json:"reason,omitempty"`
-	Index       int            `json:"index"`
-	Verdict     string         `json:"verdict"`
-	Quotes      []passageQuote `json:"quotes"`
-	Facts       []string       `json:"facts"`
-	FactSources []string       `json:"fact_sources,omitempty"`
+	UnsupportedParts []int          `json:"unsupported_parts,omitempty"`
+	Proof            []string       `json:"proof,omitempty"`
+	Reason           string         `json:"reason,omitempty"`
+	Index            int            `json:"index"`
+	Verdict          string         `json:"verdict"`
+	Quotes           []passageQuote `json:"quotes"`
+	Facts            []string       `json:"facts"`
+	FactSources      []string       `json:"fact_sources,omitempty"`
 }
 
 type judgments struct {
@@ -159,6 +160,9 @@ func (in reviewInput) supported(claim reviewClaim, j judgment) bool {
 }
 
 func (in reviewInput) reason(claim reviewClaim, j judgment) string {
+	if len(j.UnsupportedParts) > 0 && j.Verdict != "mixed" {
+		return "part_mismatch"
+	}
 	if len(j.FactSources) > 0 && len(j.FactSources) != len(j.Facts) {
 		return "fact_mismatch"
 	}
@@ -281,7 +285,7 @@ func (in reviewInput) fit(limits agent.Limits, tool agent.Definition) (agent.Tur
 
 func (in reviewInput) fitPrompt(limits agent.Limits, tool agent.Definition, prompt string) (agent.Turn, []reviewClaim) {
 	if slices.ContainsFunc(in.Claims, func(c reviewClaim) bool { return len(c.Parts) > 0 }) {
-		prompt += "\n对有 parts 的法条段逐小句检查，不得以常识补足附加结论。判 rule 或 applied 时除 quotes 外还要给 proof 字符串数组，长度严格等于 part_count，与 parts 同序，每项为直接支持该小句的本段法条 ID 字符串，可以重复。示例：两句都由 a 支持时 proof 为 [\"a\",\"a\"]。条文仅涉及程序时不能支持成本、期限或效果。任一判断找不到依据，判 mixed 并在 reason 点明应删除的原句，不填 proof。"
+		prompt += "\n对有 parts 的法条段逐小句检查，不得以常识补足附加结论。判 rule 或 applied 时除 quotes 外还要给 proof 字符串数组，长度严格等于 part_count，与 parts 同序，每项为直接支持该小句的本段法条 ID 字符串，可以重复。示例：两句都由 a 支持时 proof 为 [\"a\",\"a\"]。条文仅涉及程序时不能支持成本、期限或效果。任一判断找不到依据，判 mixed，unsupported_parts 列出缺依据的 parts 序号（第一句为 1），reason 点明缺口，不填 proof。"
 	}
 	for _, c := range in.Claims {
 		if c.Reference {

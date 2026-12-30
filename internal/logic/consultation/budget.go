@@ -159,17 +159,34 @@ func (b *turnBudget) beforeModel(r agent.Request) agent.Request {
 		// A slow search can consume the last opportunity for review. Signal
 		// the risk without taking away the agent's ability to close a critical gap.
 		timeRisk := !b.deadline.IsZero() && remaining <= submissionWindow+b.slowestSearch
-		hint += b.progress.hint(finalOnly, tight || timeRisk)
-		if !finalOnly && b.progress.statuteRounds > 0 {
+		gap := b.progress.coverageGap()
+		if gap {
+			// Replace generic exploration prompts instead of stacking conflicting advice.
+			hint += b.progress.lastHint
+			if b.progress.catalogComplete {
+				hint += "已见完整目录。核对别名和日期后，目录外法规勿再换词查找。改用已收录的直接依据，注明未核实的范围。"
+			} else {
+				hint += "精查落空或候选高度重复，不等于法律不存在。"
+			}
+			if !finalOnly && f.reviewed == 0 && !timeRisk && !b.progress.catalogComplete {
+				hint += "已有直接依据就提交，停止同义改写。仅新线索或尚未调查的独立诉求值得补查。"
+			}
+			hint += "能解决当前诉求的直接依据已读到就提交。一个有依据的请求也可独立回答，不必凑多条途径。未查到的附加途径不借用相邻法条。"
+		} else {
+			hint += b.progress.hint(finalOnly, tight || timeRisk)
+		}
+		if !gap && !finalOnly && b.progress.statuteRounds > 0 {
 			if timeRisk {
 				hint += "再检索可能来不及复核。优先提交有依据的部分或追问，勿补猜。"
+			} else if advice := b.progress.explorationHint(); advice != "" && f.reviewed == 0 {
+				hint += advice
 			} else if b.progress.stalled == 1 {
 				hint += "本轮无新增，请先检查已读依据，仅补查关键缺口。"
 			} else if len(b.progress.read) > 0 && f.reviewed == 0 {
 				hint += "先判断已有依据能否回答原问题。足够就直接提交，避免逐条重复精查。"
 			}
 		}
-		if len(b.progress.read) > 0 && f.reviewed == 0 {
+		if !gap && len(b.progress.read) > 0 && f.reviewed == 0 {
 			hint += "概览只写准备动作和直接途径。建议段不解释法律后果。每条途径一句话，条件和结论都要有本段依据。"
 		}
 		if f.reviewed > 0 {

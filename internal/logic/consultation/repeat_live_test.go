@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"log/slog"
 	"os"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -39,11 +41,24 @@ func TestCrossDomainRepeatLive(t *testing.T) {
 
 func repeatLive(t *testing.T, questions []string, concurrency int) {
 	const runs = 10
+	var filter []string
+	if raw := os.Getenv("LAWQUERY_CROSS_FILTER"); len(questions) > 1 && raw != "" {
+		filter = strings.Split(raw, ",")
+		for _, value := range filter {
+			index, err := strconv.Atoi(value)
+			if err != nil || index < 0 || index >= len(questions) || strconv.Itoa(index) != value {
+				t.Fatal("invalid LAWQUERY_CROSS_FILTER: use zero-based indices separated by commas")
+			}
+		}
+	}
 	svc := liveService(t)
 	var wg sync.WaitGroup
 	var denied atomic.Bool
 	sem := make(chan struct{}, concurrency)
 	for i := range runs * len(questions) {
+		if len(filter) > 0 && !slices.Contains(filter, strconv.Itoa(i%len(questions))) {
+			continue
+		}
 		sem <- struct{}{}
 		if denied.Load() {
 			<-sem

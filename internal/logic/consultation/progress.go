@@ -18,6 +18,7 @@ type retrievalCounts struct {
 }
 
 type retrievalProgress struct {
+	catalogComplete                bool
 	seen                           map[string]bool
 	pages                          map[string]bool
 	read                           map[string]candidate
@@ -27,12 +28,15 @@ type retrievalProgress struct {
 	unread, stalled, statuteRounds int
 	statuteHit, searched, local    bool
 	lastHint                       string
+	exactMisses, lowYield          int
 }
 
 const (
 	maxEmptySearchRounds = 3
 	suggestChangeAfter   = 2
-	webDocument          = "web"
+	// Advisory only: at least 3/4 of results were already delivered.
+	overlapFactor = 4
+	webDocument   = "web"
 )
 
 func (p *retrievalProgress) attach(tools []agent.Tool) {
@@ -42,6 +46,21 @@ func (p *retrievalProgress) attach(tools []agent.Tool) {
 	for i := range tools {
 		name := tools[i].Definition.Name
 		switch name {
+		case listStatutes:
+			// Catalog pages describe coverage only. Never count them as evidence.
+			prior := tools[i].OnSuccess
+			tools[i].OnSuccess = func(raw json.RawMessage) {
+				if prior != nil {
+					prior(raw)
+				}
+				var page struct {
+					Complete bool `json:"complete_catalog"`
+				}
+				if json.Unmarshal(raw, &page) == nil && page.Complete {
+					p.catalogComplete = true
+				}
+			}
+			continue
 		case searchStatutes, lookupStatute, getEvidence, searchCases, "web_search", openPage:
 		default:
 			continue
@@ -107,6 +126,26 @@ func (p *retrievalProgress) record(name string, raw json.RawMessage) {
 		p.local = true
 	}
 	docs, pages := retrievalItems(name, raw)
+	// Count each delivered search, not just the net growth of a multi-tool
+	// batch. Fresh but peripheral candidates can hide repeated empty lookups.
+	switch name {
+	case lookupStatute:
+		if len(docs) == 0 {
+			p.exactMisses++
+		}
+	case searchStatutes:
+		fresh := 0
+		for _, doc := range docs {
+			if !p.seen[doc.ID] {
+				fresh++
+			}
+		}
+		if len(docs) > 0 && fresh*overlapFactor <= len(docs) {
+			p.lowYield++
+		} else {
+			p.lowYield = 0
+		}
+	}
 	for _, hit := range pages {
 		if !p.pages[hit.ID] {
 			p.pages[hit.ID] = true
@@ -160,10 +199,23 @@ func (p *retrievalProgress) advance(a *validationAudit) {
 		p.lastHint += fmt.Sprintf("连续%d轮无新增。", p.stalled)
 	}
 	if a != nil && a.logger != nil {
-		a.logger.Info("consultation retrieval progress", "run_id", a.runID, "new_statutes", d.statutes, "new_cases", d.cases, "new_pages", d.pages, "read_statutes", d.lawsRead, "read_cases", d.casesRead, "read_page_parts", d.partsRead, "unread", p.unread, "stalled_rounds", p.stalled)
+		a.logger.Info("consultation retrieval progress", "run_id", a.runID, "new_statutes", d.statutes, "new_cases", d.cases, "new_pages", d.pages, "read_statutes", d.lawsRead, "read_cases", d.casesRead, "read_page_parts", d.partsRead, "unread", p.unread, "stalled_rounds", p.stalled, "empty_lookups", p.exactMisses, "overlapping_searches", p.lowYield)
 	}
 	p.searched, p.local = false, false
 	p.delta = retrievalCounts{}
+}
+
+// A coverage gap is a reason to distinguish the supported core from
+// unresolved details, never a reason to infer that a rule does not exist.
+func (p *retrievalProgress) coverageGap() bool {
+	return len(p.read) > 0 && (p.exactMisses >= suggestChangeAfter || (p.catalogComplete && (p.exactMisses > 0 || p.lowYield >= suggestChangeAfter)))
+}
+
+func (p *retrievalProgress) explorationHint() string {
+	if p.lowYield >= suggestChangeAfter {
+		return "多次搜索至少四分之三候选重复。优先读已有候选；核心依据已齐就提交，仍有关键缺口可换来源。"
+	}
+	return ""
 }
 
 func (p *retrievalProgress) hint(finalOnly, tight bool) string {
