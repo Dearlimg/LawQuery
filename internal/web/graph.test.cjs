@@ -11,6 +11,7 @@ test('Browse indexed topics, law and appended article', async t => {
   t.after(() => browser.close());
   for (const width of [1280, 375]) {
     const page = await browser.newPage({ viewport: { width, height: 820 } });
+    if (width === 375) await page.emulateMedia({ reducedMotion: 'reduce' });
     page.setDefaultTimeout(5000);
     let input;
     const turns = [{ message: '已有问题', result: { run_id: 'old', route: 'agent', status: 'answered', issues: [] } }];
@@ -27,7 +28,11 @@ test('Browse indexed topics, law and appended article', async t => {
 
       if (file === '/api/v1/corpus/graph') return route.fulfill({ json: envelope({
         snapshot: '7', verified_on: '2026-12-01',
-        nodes: [{ topic: 'labor', title: '示例法', articles: ['47-1'] }],
+        nodes: [
+          { topic: 'labor', title: '示例法', articles: ['47-1'] },
+          { topic: 'contract', title: '示例合同法', articles: ['1'] },
+          { topic: 'property', title: '示例物权法', articles: ['2'] },
+        ],
       }) });
       if (file !== '/api/v1/consultations') return route.abort();
       input = route.request().postDataJSON();
@@ -39,12 +44,30 @@ test('Browse indexed topics, law and appended article', async t => {
     assert.match(await plane.getAttribute('style'), /scale\(1\.25\)/);
     await page.locator('.graph-controls').getByText('复位').click();
     assert.match(await plane.getAttribute('style'), /scale\(1\)/);
+    const branch = page.locator('.graph-node').first();
+    const resting = () => branch.evaluate(el => el.style.transform === 'translate(0px, 0px)');
+    if (width === 375) assert.ok(await resting());
+    await page.waitForFunction(() => document.querySelector('.graph-node').style.transform === 'translate(0px, 0px)');
+    const box = await branch.boundingBox();
+    await page.mouse.move(box.x + box.width / 2, box.y + 18);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width / 2 + 45, box.y + 60, { steps: 5 });
+    assert.equal(await resting(), false);
+    if (width === 1280) {
+      const neighbor = page.locator('.graph-node').nth(1);
+      const target = await neighbor.boundingBox();
+      await page.mouse.move(target.x + target.width / 2 - 54, target.y + 18);
+      await page.waitForFunction(() => document.querySelectorAll('.graph-node')[1]?.style.transform !== 'translate(0px, 0px)');
+    }
+    await page.mouse.up();
+    await page.waitForFunction(() => document.querySelector('.graph-node').style.transform === 'translate(0px, 0px)');
+    assert.match(await branch.innerText(), /劳动用工/);
     for (const label of ['劳动用工', '示例法', '第47条之1']) {
       await page.locator('.graph-node').filter({ hasText: label }).waitFor();
       assert.equal(await page.locator('#composer').isVisible(), false);
-      assert.equal(await page.locator('.graph-map path').count(), 1);
+      assert.equal(await page.locator('.graph-map path').count(), label === '劳动用工' ? 3 : 1);
       assert.ok(await page.evaluate(() => stage.scrollWidth <= stage.clientWidth));
-      await page.locator('.graph-node').click();
+      await branch.click();
     }
     await page.locator('#graph-toggle').click();
     assert.equal(await page.locator('#conversation').isVisible(), false);

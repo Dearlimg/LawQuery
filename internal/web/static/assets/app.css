@@ -898,6 +898,18 @@ textarea::placeholder, input::placeholder { color: var(--soft); opacity: 1; }
 .graph-hub::before, .graph-node:is(:hover,:focus-visible)::before { background: var(--accent); box-shadow: 0 0 0 6px #49796c24; }
 .graph-node small { display: block; color: var(--muted); font-size: 11px; }
 .graph-plane:has(.graph-node:hover) .graph-node:not(:hover) { opacity: .48; }
+@media (prefers-reduced-motion: no-preference) {
+  .graph-node { transition: opacity 180ms ease-out; }
+  .graph-node::before { transition: box-shadow 180ms ease-out, background 180ms ease-out; }
+  .graph-map circle {
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: graph-bloom 280ms ease-out backwards;
+  }
+  @keyframes graph-bloom {
+    from { opacity: 0; transform: scale(.25); }
+  }
+}
 .graph-controls { position: absolute; top: 10px; right: 4px; display: flex; background: var(--paper); border: 1px solid var(--line); border-radius: 8px; }
 .graph-control { background: transparent; border: none; color: var(--accent); min-width: 36px; height: 36px; cursor: pointer; }
 .graph-control:hover { background: var(--accent-light); }

@@ -292,17 +292,40 @@ function graphViewport(map, plane) {
     scale(Math.exp(-e.deltaY * .0015), e.clientX - rect.left - rect.width / 2, e.clientY - rect.top - rect.height / 2);
   };
   map.onpointerdown = e => {
-    if (!e.isPrimary || e.button || e.target.closest('button')) return;
+    if (!e.isPrimary || e.button || e.target.closest('.graph-controls')) return;
+    const node = e.target.closest('.graph-node');
+    if (node) {
+      node.setPointerCapture(e.pointerId);
+      drag = { id: e.pointerId, node, x: e.clientX, y: e.clientY };
+      return;
+    }
     map.setPointerCapture(e.pointerId);
     drag = { id: e.pointerId, x: e.clientX - x, y: e.clientY - y };
   };
   map.onpointermove = e => {
     if (drag?.id !== e.pointerId) return;
+    if (drag.node) {
+      const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+      if (!drag.active && Math.hypot(dx, dy) < 5) return;
+      drag.active = true;
+      plane.motion?.pull(drag.node, dx / zoom, dy / zoom);
+      return;
+    }
     x = e.clientX - drag.x;
     y = e.clientY - drag.y;
     render();
   };
-  map.onlostpointercapture = () => { drag = null; };
+  map.onlostpointercapture = e => {
+    if (drag?.id !== e.pointerId) return;
+    if (drag.active) {
+      plane.motion?.release();
+      // Suppress only the synthetic click following this drag.
+      const cancel = event => event.stopImmediatePropagation();
+      plane.addEventListener('click', cancel, { capture: true, once: true });
+      setTimeout(() => plane.removeEventListener('click', cancel, true), 0);
+    }
+    drag = null;
+  };
   plane.onfocusin = e => {
     if (e.target.matches(':focus-visible')) reset();
   };
@@ -315,6 +338,10 @@ function connectGraph() {
   const nodes = [...plane.querySelectorAll('.graph-node')];
   const w = plane.clientWidth, h = plane.clientHeight;
   const narrow = w < 600;
+  if (plane.motion?.width === w && plane.motion.height === h) return;
+  const enter = !plane.motion;
+  plane.motion?.stop();
+  const bodies = [];
   svg.replaceChildren();
   nodes.forEach((node, i) => {
     const angle = 2 * Math.PI * i / nodes.length - Math.PI / 2;
@@ -327,7 +354,7 @@ function connectGraph() {
     node.style.setProperty('--dot', Math.min(22, 10 + Math.sqrt(count) * 2) + 'px');
     const group = document.createElementNS(svg.namespaceURI, 'g');
     const line = document.createElementNS(svg.namespaceURI, 'path');
-    let d = 'M' + w / 2 + ',' + h / 2 + 'L' + x + ',' + y;
+    let d = '';
     // Limit child previews while showing exact totals on each branch.
     for (let j = 0; j < Math.min(count, 24); j++) {
       // Leave the sector below the node clear for its caption.
@@ -339,14 +366,101 @@ function connectGraph() {
       dot.setAttribute('cx', cx);
       dot.setAttribute('cy', cy);
       dot.setAttribute('r', narrow ? 2 : 3);
+      dot.style.animationDelay = (j % 6) * 35 + 'ms';
       group.append(dot);
     }
-    line.setAttribute('d', d);
+    bodies.push({ node, group, line, d, x, y });
     group.prepend(line);
     svg.append(group);
     node.onmouseenter = node.onfocus = () => group.classList.add('lit');
     node.onmouseleave = node.onblur = () => group.classList.remove('lit');
   });
+  plane.motion = simulateGraph(plane, bodies, w, h, enter);
+}
+
+// Positions are offsets from the radial layout. Each branch has a spring
+// to its resting position and repels nearby branches during a drag.
+function simulateGraph(plane, bodies, width, height, enter) {
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+  let held, frame, last, until;
+  function paint(b) {
+    const offset = 'translate(' + b.dx + 'px,' + b.dy + 'px)';
+    b.node.style.transform = b.group.style.transform = offset;
+    b.line.setAttribute('d', 'M' + (width / 2 - b.dx) + ',' + (height / 2 - b.dy) +
+      'L' + b.x + ',' + b.y + b.d);
+  }
+  function step() {
+    for (const b of bodies) {
+      if (b === held) continue;
+      let fx = -b.dx * .105, fy = -b.dy * .105;
+      for (const other of bodies) {
+        if (other === b) continue;
+        const x = b.x + b.dx - other.x - other.dx;
+        const y = b.y + b.dy - other.y - other.dy;
+        const distance = Math.max(1, Math.hypot(x, y));
+        const reach = Math.min(other === held ? 165 : 92, Math.hypot(b.x - other.x, b.y - other.y));
+        const force = Math.max(0, reach - distance) * .13 / distance;
+        fx += x * force;
+        fy += y * force;
+      }
+      b.vx = b.vx * .58 + fx;
+      b.vy = b.vy * .58 + fy;
+    }
+    for (const b of bodies) {
+      if (b === held) continue;
+      b.dx += b.vx;
+      b.dy += b.vy;
+    }
+  }
+  function tick(now) {
+    frame = 0;
+    if (!plane.isConnected || graph.hidden || reduced.matches || (!held && now >= until)) {
+      for (const b of bodies) {
+        if (b !== held) Object.assign(b, { dx: 0, dy: 0, vx: 0, vy: 0 });
+        paint(b);
+      }
+      return;
+    }
+    // Fixed simulation steps keep damping consistent on high-refresh displays.
+    last = Math.max(last, now - 64);
+    while (last + 1000 / 60 <= now) {
+      step();
+      last += 1000 / 60;
+    }
+    bodies.forEach(paint);
+    frame = requestAnimationFrame(tick);
+  }
+  function wake() {
+    until = performance.now() + 600;
+    if (!frame) {
+      last = performance.now();
+      frame = requestAnimationFrame(tick);
+    }
+  }
+  for (const b of bodies) {
+    const start = enter && !reduced.matches ? .64 : 0;
+    b.dx = (width / 2 - b.x) * start;
+    b.dy = (height / 2 - b.y) * start;
+    b.vx = b.vy = 0;
+    paint(b);
+  }
+  if (enter && !reduced.matches) wake();
+  return {
+    width, height,
+    stop: () => cancelAnimationFrame(frame),
+    pull(node, dx, dy) {
+      held = bodies.find(b => b.node === node);
+      held.dx = Math.min(width - held.x - 24, Math.max(24 - held.x, dx));
+      held.dy = Math.min(height - held.y - 50, Math.max(24 - held.y, dy));
+      held.vx = held.vy = 0;
+      paint(held);
+      wake();
+    },
+    release() {
+      held = null;
+      wake();
+    },
+  };
 }
 new ResizeObserver(connectGraph).observe(graph);
 
