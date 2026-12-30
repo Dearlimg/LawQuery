@@ -2,16 +2,17 @@
   color-scheme: light;
   font-family: "Inter", "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
   --serif: "Iowan Old Style", "Songti SC", "Noto Serif SC", "STSong", SimSun, Georgia, serif;
+  --brass: #916633;
   --ink: #20291f;
   --muted: #515c50;
   --soft: #5f695d;
-  --accent: #304737;
-  --accent-dark: #293b2c;
-  --accent-light: #e5e9dc;
+  --accent: #234f41;
+  --accent-dark: #183c32;
+  --accent-light: #e1ebe2;
   --paper: #f6f4ec;
   --paper-deep: #eeece1;
-  --surface: #faf8f0;
-  --panel: #fffdf6;
+  --surface: #f9f8f1;
+  --panel: #fffef9;
   --line: #dbded0;
   --line-strong: #b8c0b0;
   --ease-out: cubic-bezier(.2, .75, .3, 1);
@@ -37,8 +38,20 @@
   width: 1.8rem;
   height: 1.8rem;
   border-radius: 50%;
+  outline: 1px solid var(--brass);
+  outline-offset: 2px;
   color: var(--paper);
   background: var(--ink);
   font: 400 1.15rem / 1 Georgia, serif;
   letter-spacing: 0;
+}
+
+::selection { background: #d5e4d6; color: var(--ink); }
+@media (prefers-reduced-motion: no-preference) {
+  :is(.button, .nav-button, .example, .session-label, .submit-button, #account-form button) {
+    transition: scale .14s var(--ease-out), background-color .18s, border-color .18s, color .18s;
+  }
+  :is(.button, .nav-button, .example, .session-label, .submit-button, #account-form button):not(:disabled):active {
+    scale: .98;
+  }
 }

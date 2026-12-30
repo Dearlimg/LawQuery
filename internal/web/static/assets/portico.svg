@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 146" fill="none" stroke="#577261" stroke-linejoin="round">
+  <defs>
+    <g id="column">
+      <path d="M0 0h20v4H0zM2 4h16l-3 5H5zM5 9l-1 52h12L15 9M2 61h16v4H2zM0 65h20v4H0z"/>
+      <path d="M8 12l-.5 46M12 12l.5 46" stroke-width=".7"/>
+    </g>
+    <pattern id="hatch" width="4" height="4" patternUnits="userSpaceOnUse"><path d="M0 4L4 0" stroke-width=".6"/></pattern>
+  </defs>
+  <circle cx="162" cy="50" r="43" fill="#c5a16b" opacity=".25" stroke="none"/>
+  <path d="M22 46L120 8l98 38H22zm12 0v11h172V46M39 50h162M40 54h160M44 42l76-28 76 28Z"/>
+  <path d="M52 39l68-23 68 23Z" fill="url(#hatch)" stroke="none"/>
+  <circle cx="120" cy="30" r="7" fill="#f9f8f1"/>
+  <path d="M50 58h140v68H50z" fill="url(#hatch)" opacity=".45"/>
+  <g fill="#f9f8f1">
+    <use href="#column" x="36" y="57"/><use href="#column" x="66" y="57"/>
+    <use href="#column" x="96" y="57"/><use href="#column" x="124" y="57"/>
+    <use href="#column" x="154" y="57"/><use href="#column" x="184" y="57"/>
+  </g>
+  <path d="M31 131v-5h178v5M22 136v-5h196v5M12 141v-5h216v5M0 141h240"/>
+</svg>
